@@ -1,0 +1,51 @@
+from types import SimpleNamespace
+
+from fastapi.testclient import TestClient
+
+from immich_ai_curator.api.routes import get_analysis_service
+from immich_ai_curator.main import app
+from immich_ai_curator.services.analysis import AnalysisService
+from immich_ai_curator.services.asset_provider import AssetProvider
+
+
+class FakeAssetProvider(AssetProvider):
+    def fetch_asset(self, asset_id: str) -> dict:
+        return {"id": asset_id, "originalFileName": "IMG_001.jpg", "type": "IMAGE"}
+
+
+test_service = AnalysisService(
+    settings=SimpleNamespace(
+        plugins=SimpleNamespace(enabled=[]),
+        thresholds=SimpleNamespace(confidence_min=0.55),
+        immich=SimpleNamespace(api_base_url="http://immich.test/api", api_key="secret"),
+    ),
+    asset_provider=FakeAssetProvider(),
+)
+
+
+app.dependency_overrides[get_analysis_service] = lambda: test_service
+client = TestClient(app)
+
+
+def test_vertical_slice_api_exposes_explainable_chain() -> None:
+    response = client.post("/api/analyze", json={"asset_id": "asset-1"})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["asset_id"] == "asset-1"
+    assert payload["recommendation"]["action"] == "review_duplicate"
+    assert payload["recommendation"]["confidence"] >= 0.8
+    assert payload["explanation"]["facts"]
+    assert payload["explanation"]["recommendation"]["action"] == "review_duplicate"
+
+    facts_response = client.get("/api/facts/asset-1")
+    assert facts_response.status_code == 200
+    assert facts_response.json()["facts"]
+
+    recommendations_response = client.get("/api/recommendations/asset-1")
+    assert recommendations_response.status_code == 200
+    assert recommendations_response.json()["recommendation"]["action"] == "review_duplicate"
+
+    explanation_response = client.get("/api/explanation/asset-1")
+    assert explanation_response.status_code == 200
+    assert explanation_response.json()["explanation"]["facts"]

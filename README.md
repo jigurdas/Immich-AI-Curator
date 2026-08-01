@@ -1,1 +1,82 @@
-# Immich-AI-Curator
+# Immich AI Curator
+
+Immich AI Curator is a standalone, self-hosted Docker service for understanding an Immich photo library with local AI plugins. It never modifies the Immich database directly and never deletes anything automatically.
+
+## Architecture overview
+
+The project follows a layered architecture with:
+- a FastAPI API layer
+- a service layer for analysis orchestration
+- adapter modules for Immich and storage backends
+- a plugin-based execution model
+- a vertical-slice implementation used for the first alpha release
+
+## Quick Start
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python -m immich_ai_curator analyze asset-1
+```
+
+Or with Docker Compose:
+
+```bash
+docker compose up --build
+```
+
+## Installation
+
+1. Clone the repository.
+2. Create a Python virtual environment.
+3. Install dependencies with `pip install -r requirements.txt`.
+4. Configure environment variables such as `IMMICH_API_KEY` and `IMMICH_API_BASE_URL`.
+
+## Docker
+
+```bash
+docker compose up --build
+```
+
+## CLI
+
+```bash
+python -m immich_ai_curator analyze asset-1
+```
+
+## API
+
+- GET /health
+- POST /api/analyze
+- POST /api/analysis/{asset_id}
+- GET /api/facts/{asset_id}
+- GET /api/recommendations/{asset_id}
+- GET /api/explanation/{asset_id}
+- GET /api/statistics
+
+## Project structure
+
+- `src/immich_ai_curator/api` – API routes
+- `src/immich_ai_curator/services` – orchestration and domain services
+- `src/immich_ai_curator/adapters` – integrations such as Immich and storage
+- `src/immich_ai_curator/plugins` – analysis plugins
+- `tests` – regression and integration tests
+
+## Running tests
+
+```bash
+python -m pytest
+```
+
+## Roadmap
+
+The alpha release focuses on a minimal public release with API, CLI, Docker support, health checks, tests, and release readiness.
+
+## Contributing
+
+Contributions are welcome. Please keep changes focused on release readiness, maintenance, and correctness.
+
+## License
+
+This project is licensed under the MIT License. See [LICENSE](LICENSE).

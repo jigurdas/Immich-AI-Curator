@@ -1,0 +1,34 @@
+service:
+  name: immich-ai-curator
+  debug: true
+  host: 0.0.0.0
+  port: 8000
+
+immich:
+  api_base_url: ${IMMICH_API_BASE_URL:http://immich-server:2283/api}
+  api_key: ${IMMICH_API_KEY:change-me}
+  sync_interval_seconds: 300
+
+plugins:
+  enabled:
+    - vlm
+    - ocr
+    - quality
+    - duplicate_detector
+    - smart_album
+    - delete_recommendation
+  disabled: []
+
+models:
+  vlm: qwen2.5-vl
+  ocr: paddleocr
+  device: auto
+
+thresholds:
+  confidence_min: 0.55
+  delete_probability_threshold: 75
+  duplicate_similarity_threshold: 0.88
+
+storage:
+  database_url: sqlite:///data/immich_ai_curator.db
+  data_dir: /app/data

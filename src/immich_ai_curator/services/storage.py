@@ -1,0 +1,92 @@
+from __future__ import annotations
+
+from typing import Any
+
+
+class StorageProvider:
+    def store_observation(self, asset_id: str, payload: dict[str, Any]) -> None:
+        raise NotImplementedError
+
+    def store_evidence(self, asset_id: str, payload: dict[str, Any]) -> None:
+        raise NotImplementedError
+
+    def store_fact(self, asset_id: str, payload: dict[str, Any]) -> None:
+        raise NotImplementedError
+
+    def store_knowledge(self, asset_id: str, payload: dict[str, Any]) -> None:
+        raise NotImplementedError
+
+    def store_recommendation(self, asset_id: str, payload: dict[str, Any]) -> None:
+        raise NotImplementedError
+
+    def store_explanation_chain(self, asset_id: str, payload: dict[str, Any]) -> None:
+        raise NotImplementedError
+
+    def get_observations(self, asset_id: str) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    def get_evidence(self, asset_id: str) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    def get_facts(self, asset_id: str) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    def get_knowledge(self, asset_id: str) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    def get_recommendations(self, asset_id: str) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    def get_explanation_chains(self, asset_id: str) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+
+class InMemoryStorageProvider(StorageProvider):
+    def __init__(self) -> None:
+        self._observations: dict[str, list[dict[str, Any]]] = {}
+        self._evidence: dict[str, list[dict[str, Any]]] = {}
+        self._facts: dict[str, list[dict[str, Any]]] = {}
+        self._knowledge: dict[str, list[dict[str, Any]]] = {}
+        self._recommendations: dict[str, list[dict[str, Any]]] = {}
+        self._explanation_chains: dict[str, list[dict[str, Any]]] = {}
+
+    def _append(self, store: dict[str, list[dict[str, Any]]], asset_id: str, payload: dict[str, Any]) -> None:
+        store.setdefault(asset_id, []).append(payload)
+
+    def store_observation(self, asset_id: str, payload: dict[str, Any]) -> None:
+        self._append(self._observations, asset_id, payload)
+
+    def store_evidence(self, asset_id: str, payload: dict[str, Any]) -> None:
+        self._append(self._evidence, asset_id, payload)
+
+    def store_fact(self, asset_id: str, payload: dict[str, Any]) -> None:
+        self._append(self._facts, asset_id, payload)
+
+    def store_knowledge(self, asset_id: str, payload: dict[str, Any]) -> None:
+        self._append(self._knowledge, asset_id, payload)
+
+    def store_recommendation(self, asset_id: str, payload: dict[str, Any]) -> None:
+        self._append(self._recommendations, asset_id, payload)
+
+    def store_explanation_chain(self, asset_id: str, payload: dict[str, Any]) -> None:
+        self._append(self._explanation_chains, asset_id, payload)
+
+    def get_observations(self, asset_id: str) -> list[dict[str, Any]]:
+        return list(self._observations.get(asset_id, []))
+
+    def get_evidence(self, asset_id: str) -> list[dict[str, Any]]:
+        return list(self._evidence.get(asset_id, []))
+
+    def get_facts(self, asset_id: str) -> list[dict[str, Any]]:
+        return list(self._facts.get(asset_id, []))
+
+    def get_knowledge(self, asset_id: str) -> list[dict[str, Any]]:
+        return list(self._knowledge.get(asset_id, []))
+
+    def get_recommendations(self, asset_id: str) -> list[dict[str, Any]]:
+        return list(self._recommendations.get(asset_id, []))
+
+    def get_explanation_chains(self, asset_id: str) -> list[dict[str, Any]]:
+        return list(self._explanation_chains.get(asset_id, []))
+
+
