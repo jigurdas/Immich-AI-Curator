@@ -1,0 +1,28 @@
+services:
+  immich-ai-curator:
+    build: .
+    container_name: immich-ai-curator
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      IMMICH_API_BASE_URL: ${IMMICH_API_BASE_URL:-http://immich-server:2283/api}
+      IMMICH_API_KEY: ${IMMICH_API_KEY:-change-me}
+      IMMICH_AI_CURATOR_CONFIG: /app/config/config.yaml
+    volumes:
+      - ./config:/app/config
+      - ./data:/app/data
+    depends_on:
+      - immich
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health').read()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  immich:
+    image: ghcr.io/immich-app/immich-server:release
+    container_name: immich-server
+    restart: unless-stopped
+    ports:
+      - "2283:2283"
