@@ -15,7 +15,7 @@ class ImmichAssetDTO:
     is_live: bool = False
 
     @classmethod
-    def from_payload(cls, payload: dict[str, Any]) -> "ImmichAssetDTO":
+    def from_payload(cls, payload: dict[str, Any]) -> ImmichAssetDTO:
         return cls(
             id=str(payload.get("id", "")),
             original_file_name=str(payload.get("originalFileName", "")),

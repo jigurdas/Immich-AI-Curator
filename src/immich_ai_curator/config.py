@@ -1,4 +1,3 @@
-import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -10,7 +9,8 @@ from pydantic_settings import BaseSettings
 
 class ServiceConfig(BaseModel):
     name: str = "immich-ai-curator"
-    debug: bool = True
+    debug: bool = False
+    enable_demo_reasoning: bool = False
     host: str = "0.0.0.0"
     port: int = 8000
 

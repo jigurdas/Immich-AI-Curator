@@ -48,7 +48,7 @@ async def analyze_asset(
     asset_id: str,
     analysis_service: AnalysisService = Depends(get_analysis_service),
 ) -> dict[str, object]:
-    return await analyze({"asset_id": asset_id})
+    return await analysis_service.analyze_asset(asset_id, payload={"asset_id": asset_id})
 
 
 @router.get("/facts/{asset_id}")

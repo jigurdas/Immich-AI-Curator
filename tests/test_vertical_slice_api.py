@@ -15,7 +15,8 @@ class FakeAssetProvider(AssetProvider):
 
 test_service = AnalysisService(
     settings=SimpleNamespace(
-        plugins=SimpleNamespace(enabled=[]),
+        service=SimpleNamespace(enable_demo_reasoning=True),
+        plugins=SimpleNamespace(enabled=[], disabled=[]),
         thresholds=SimpleNamespace(confidence_min=0.55),
         immich=SimpleNamespace(api_base_url="http://immich.test/api", api_key="secret"),
     ),
@@ -49,3 +50,10 @@ def test_vertical_slice_api_exposes_explainable_chain() -> None:
     explanation_response = client.get("/api/explanation/asset-1")
     assert explanation_response.status_code == 200
     assert explanation_response.json()["explanation"]["facts"]
+
+
+def test_path_analysis_endpoint_uses_injected_service() -> None:
+    response = client.post("/api/analysis/asset-2")
+
+    assert response.status_code == 200
+    assert response.json()["asset_id"] == "asset-2"

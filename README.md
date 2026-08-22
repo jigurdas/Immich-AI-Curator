@@ -33,6 +33,17 @@ docker compose up --build
 3. Install dependencies with `pip install -r requirements.txt`.
 4. Configure environment variables such as `IMMICH_API_KEY` and `IMMICH_API_BASE_URL`.
 
+## Runtime status
+
+The current alpha release includes a clearly isolated demo reasoning pipeline. It is disabled by default because it uses mock observations and must not be treated as production AI analysis. Enable it only for development demonstrations with:
+
+```yaml
+service:
+  enable_demo_reasoning: true
+```
+
+The runtime plugins are currently scaffolding and do not yet perform real VLM, OCR, or duplicate inference. Production recommendations are therefore returned as `noop` until a real provider is configured.
+
 ## Docker
 
 ```bash
