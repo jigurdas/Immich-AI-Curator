@@ -65,6 +65,18 @@ class ContentHashRecord(Base):
     sha256 = Column(String, nullable=False, index=True)
 
 
+class DiscoveryCheckpointRecord(Base):
+    __tablename__ = "discovery_checkpoints"
+
+    run_id = Column(String, primary_key=True)
+    asset_id = Column(String, primary_key=True)
+    status = Column(String, nullable=False)
+    sha256 = Column(String, nullable=True)
+    error = Column(String, nullable=True)
+    source_fingerprint = Column(String, nullable=True)
+    timestamp = Column(String, nullable=False)
+
+
 class SQLAlchemyStorageProvider(StorageProvider):
     def __init__(self, database_url: str = "sqlite:///./semantic_memory.sqlite") -> None:
         self.engine = create_engine(database_url)
@@ -130,3 +142,34 @@ class SQLAlchemyStorageProvider(StorageProvider):
         with self.session_factory() as session:
             records = session.query(ContentHashRecord).all()
             return {record.asset_id: record.sha256 for record in records}
+
+    def store_discovery_checkpoint(self, run_id: str, asset_id: str, checkpoint: dict[str, Any]) -> None:
+        with self.session_factory() as session:
+            record = session.get(DiscoveryCheckpointRecord, (run_id, asset_id))
+            values = {
+                "status": checkpoint["status"],
+                "sha256": checkpoint.get("sha256"),
+                "error": checkpoint.get("error"),
+                "source_fingerprint": checkpoint.get("source_fingerprint"),
+                "timestamp": checkpoint["timestamp"],
+            }
+            if record is None:
+                session.add(DiscoveryCheckpointRecord(run_id=run_id, asset_id=asset_id, **values))
+            else:
+                for key, value in values.items():
+                    setattr(record, key, value)
+            session.commit()
+
+    def get_discovery_checkpoints(self, run_id: str) -> dict[str, dict[str, Any]]:
+        with self.session_factory() as session:
+            records = session.query(DiscoveryCheckpointRecord).filter(DiscoveryCheckpointRecord.run_id == run_id).all()
+            return {
+                record.asset_id: {
+                    "status": record.status,
+                    "sha256": record.sha256,
+                    "error": record.error,
+                    "source_fingerprint": record.source_fingerprint,
+                    "timestamp": record.timestamp,
+                }
+                for record in records
+            }

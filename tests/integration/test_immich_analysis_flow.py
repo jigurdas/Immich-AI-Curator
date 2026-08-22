@@ -5,7 +5,7 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlparse
 
 import httpx
 import pytest
@@ -30,18 +30,6 @@ class _ImmichFixtureHandler(BaseHTTPRequestHandler):
             return
 
         parts = [part for part in path.split("/") if part]
-        if path == "/api/assets":
-            assets = [
-                {"id": asset_id, "originalFileName": f"{asset_id}.jpg", "type": "IMAGE"}
-                for asset_id in self.server.asset_bytes
-            ]
-            query = parse_qs(urlparse(self.path).query)
-            page = int(query.get("page", ["1"])[0])
-            size = int(query.get("size", ["100"])[0])
-            start = (page - 1) * size
-            self._send_json(assets[start : start + size])
-            return
-
         asset_id = parts[2] if len(parts) >= 3 and parts[:2] == ["api", "assets"] else None
         is_thumbnail = len(parts) == 4 and parts[3] in {"thumbnail", "original"}
         is_original = len(parts) == 4 and parts[3] == "original"
@@ -69,6 +57,35 @@ class _ImmichFixtureHandler(BaseHTTPRequestHandler):
                 self._send_bytes(assets[asset_id], "application/octet-stream")
         else:
             self._send_json({"id": asset_id, "originalFileName": f"{asset_id}.jpg", "type": "IMAGE"})
+
+    def do_POST(self) -> None:
+        path = urlparse(self.path).path
+        if self.headers.get("x-api-key") != self.server.api_key or path != "/api/search/metadata":
+            self.send_error(404, "not found")
+            return
+        length = int(self.headers.get("content-length", "0"))
+        request = json.loads(self.rfile.read(length) or b"{}")
+        page = int(request.get("page", 1))
+        size = int(request.get("size", 100))
+        assets = [
+            {"id": asset_id, "originalFileName": f"{asset_id}.jpg", "type": "IMAGE"}
+            for asset_id in self.server.asset_bytes
+        ]
+        start = (page - 1) * size
+        items = assets[start : start + size]
+        next_page = str(page + 1) if start + size < len(assets) else None
+        self._send_json(
+            {
+                "albums": [],
+                "assets": {
+                    "items": items,
+                    "count": len(items),
+                    "total": len(assets),
+                    "nextPage": next_page,
+                    "facets": [],
+                },
+            }
+        )
 
     def _send_json(self, payload: dict) -> None:
         body = json.dumps(payload).encode()
@@ -134,6 +151,9 @@ def make_service(server: ImmichFixtureServer, *, timeout: float = 5.0) -> Analys
     provider = ImmichAssetProvider(settings=settings)
     provider.client.timeout = timeout
     provider.client.thumbnail_timeout = timeout
+    provider.client.read_timeout = timeout
+    provider.client.request_timeout = httpx.Timeout(timeout, connect=timeout, read=timeout, write=timeout, pool=timeout)
+    provider.client.media_timeout = httpx.Timeout(timeout, connect=timeout, read=timeout, write=timeout, pool=timeout)
     return AnalysisService(settings=settings, asset_provider=provider, storage=InMemoryStorageProvider())
 
 
@@ -212,7 +232,8 @@ async def test_library_wide_discovery_uses_paginated_hash_index(immich_server: I
     result = await DuplicateDiscoveryService(provider.client, storage, page_size=2).discover()
 
     assert result["assets_seen"] == 4
-    assert result["unavailable_assets"] == ["missing-media"]
+    assert result["unavailable_assets"][0]["asset_id"] == "missing-media"
+    assert "not found" in result["unavailable_assets"][0]["reason"]
     assert result["duplicate_groups"] == [
         {
             "sha256": "".join(__import__("hashlib").sha256(b"same-image-bytes").hexdigest()),

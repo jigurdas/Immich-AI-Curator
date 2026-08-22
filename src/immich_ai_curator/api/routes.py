@@ -20,6 +20,9 @@ class AnalyzeRequest(BaseModel):
 
 class DuplicateDiscoveryRequest(BaseModel):
     page_size: int = Field(default=100, ge=1, le=1000)
+    run_id: str = Field(default="default", min_length=1, max_length=128)
+    max_assets: int | None = Field(default=None, ge=1, le=100000)
+    resume: bool = True
 
 
 AssetId = Annotated[str, Path(min_length=1, max_length=255)]
@@ -74,7 +77,15 @@ async def discover_duplicates(
     _: None = Depends(require_api_key),
 ) -> dict[str, object]:
     page_size = request.page_size if request else 100
-    return await analysis_service.discover_duplicates(page_size=page_size)
+    run_id = request.run_id if request else "default"
+    max_assets = request.max_assets if request else None
+    resume = request.resume if request else True
+    return await analysis_service.discover_duplicates(
+        page_size=page_size,
+        run_id=run_id,
+        max_assets=max_assets,
+        resume=resume,
+    )
 
 
 @router.post("/analysis/{asset_id}")

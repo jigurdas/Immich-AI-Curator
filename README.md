@@ -42,7 +42,7 @@ service:
   enable_demo_reasoning: true
 ```
 
-The VLM, OCR, quality, smart-album, and deletion plugins are still scaffolding. Duplicate detection now performs deterministic exact-content hashing when asset bytes and candidate bytes are supplied; perceptual similarity and library-wide candidate discovery are not implemented yet. Production recommendations remain `noop` unless the reasoning demo is explicitly enabled.
+The VLM, OCR, quality, smart-album, and deletion plugins are still scaffolding. Duplicate discovery uses the Immich v3 `POST /api/search/metadata` contract, retrieves original media, computes deterministic SHA-256 hashes incrementally through a streaming response, and groups equal hashes with a hash index rather than pairwise comparisons. Perceptual similarity is not implemented. Production recommendations remain `noop` unless the reasoning demo is explicitly enabled.
 
 All analysis, facts, recommendation, explanation, and statistics endpoints require the `X-API-Key` header. Set `IMMICH_AI_CURATOR_API_KEY` before starting the service. `/health` remains unauthenticated for container health checks.
 
@@ -91,9 +91,9 @@ Run the HTTP integration suite separately:
 python -m pytest -m integration
 ```
 
-The integration tests start a real lightweight TCP HTTP server that implements the Immich-compatible metadata, thumbnail, original-media, and paginated asset-list endpoints. They use the actual async `httpx` transport, `ImmichClient`, `ImmichAssetProvider`, `AnalysisService`, and deterministic duplicate detector. No `ImmichClient` mock is used in this suite.
+The integration tests start a real lightweight TCP HTTP server that implements the confirmed Immich v3 metadata-search response: `POST /api/search/metadata` with `{page, size}` returns `assets.items`, `count`, `total`, `nextPage`, and `facets`. They use the actual async `httpx` transport, `ImmichClient`, `ImmichAssetProvider`, `AnalysisService`, and deterministic duplicate detector. No `ImmichClient` mock is used in this suite.
 
-Library-wide exact duplicate discovery enumerates assets page by page, retrieves original media bytes, computes one SHA-256 digest per asset, and groups equal digests. It uses a hash index rather than pairwise O(N²) comparisons. Assets whose original media is unavailable are reported separately and never receive a fabricated hash or duplicate result.
+Library-wide exact duplicate discovery enumerates assets page by page using the v3 `nextPage` value, streams original media, computes one SHA-256 digest per asset without buffering the whole file for hashing, and groups equal digests using a hash index rather than pairwise O(N²) comparisons. Each asset receives a durable checkpoint with status, hash when available, failure reason when applicable, source fingerprint, and timestamp. A failed asset is isolated from the run, is not classified as `duplicate=false`, and can be retried or resumed later. Progress callbacks expose discovered, processed, hashed, failed, resumed, duplicate-group, current-asset, and elapsed-time state.
 
 Run everything together with:
 
