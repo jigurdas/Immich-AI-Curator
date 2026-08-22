@@ -27,10 +27,14 @@ class MemoryEntry:
 
 
 class MockObservationProvider:
+    def __init__(self, asset_id: str = "asset-1") -> None:
+        self.asset_id = asset_id
+
     async def observe(self) -> list[Observation]:
+        duplicate_id = "asset-2" if self.asset_id != "asset-2" else "asset-1"
         return [
-            Observation(source="mock", payload={"asset_id": "asset-2", "duplicate_of": "asset-1"}),
-            Observation(source="mock", payload={"asset_id": "asset-1", "duplicate_of": "asset-2"}),
+            Observation(source="mock", payload={"asset_id": duplicate_id, "duplicate_of": self.asset_id}),
+            Observation(source="mock", payload={"asset_id": self.asset_id, "duplicate_of": duplicate_id}),
         ]
 
 
@@ -51,18 +55,18 @@ class SemanticMemory:
         self.storage = storage
         self._entries: list[MemoryEntry] = []
 
-    def store(self, fact: Fact) -> None:
+    def store(self, fact: Fact, asset_id: str = "default") -> None:
         if self.storage is not None:
             self.storage.store_fact(
-                asset_id="default",
+                asset_id=asset_id,
                 payload={"statement": fact.statement, "confidence": fact.confidence, "source": fact.source},
             )
             return
         self._entries.append(MemoryEntry(statement=fact.statement, confidence=fact.confidence, source=fact.source))
 
-    def get_all(self) -> list[MemoryEntry]:
+    def get_all(self, asset_id: str = "default") -> list[MemoryEntry]:
         if self.storage is not None:
-            facts = self.storage.get_facts("default")
+            facts = self.storage.get_facts(asset_id)
             return [MemoryEntry(statement=item["statement"], confidence=item["confidence"], source=item["source"]) for item in facts]
         return list(self._entries)
 
@@ -101,26 +105,26 @@ class VerticalSliceService:
         self.reasoning = reasoning
         self.storage = storage
 
-    async def run(self, goal: str) -> dict[str, Any]:
+    async def run(self, goal: str, asset_id: str = "default") -> dict[str, Any]:
         observations = await self.provider.observe()
         facts: list[Fact] = []
 
         for observation in observations:
             if self.storage is not None:
-                self.storage.store_observation("default", {"source": observation.source, "payload": observation.payload})
+                self.storage.store_observation(asset_id, {"source": observation.source, "payload": observation.payload})
             fact = self.validator.validate(observation)
             if fact is None:
                 continue
             if self.storage is not None:
-                self.storage.store_evidence("default", {"kind": "duplicate_signal", "confidence": fact.confidence, "source": fact.source})
-            self.memory.store(fact)
+                self.storage.store_evidence(asset_id, {"kind": "duplicate_signal", "confidence": fact.confidence, "source": fact.source})
+            self.memory.store(fact, asset_id=asset_id)
             facts.append(fact)
 
         recommendation = self.reasoning.recommend(facts, goal)
         if self.storage is not None:
-            self.storage.store_recommendation("default", recommendation)
+            self.storage.store_recommendation(asset_id, recommendation)
             self.storage.store_explanation_chain(
-                "default",
+                asset_id,
                 {
                     "observations": [
                         {"source": observation.source, "payload": observation.payload} for observation in observations
@@ -133,10 +137,17 @@ class VerticalSliceService:
                 },
             )
             self.storage.store_knowledge(
-                "default",
+                asset_id,
                 {"statement": facts[0].statement if facts else "", "confidence": facts[0].confidence if facts else 0.0},
             )
         return {
+            "observations": [
+                {"source": observation.source, "payload": observation.payload} for observation in observations
+            ],
+            "evidence": [
+                {"kind": "duplicate_signal", "confidence": fact.confidence, "source": fact.source}
+                for fact in facts
+            ],
             "facts": [
                 {
                     "statement": fact.statement,
@@ -144,6 +155,9 @@ class VerticalSliceService:
                     "source": fact.source,
                 }
                 for fact in facts
+            ],
+            "knowledge": [
+                {"statement": fact.statement, "confidence": fact.confidence} for fact in facts
             ],
             "recommendation": recommendation,
         }

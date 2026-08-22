@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from immich_ai_curator.adapters.immich.exceptions import ImmichError
 from immich_ai_curator.adapters.sqlalchemy_storage import SQLAlchemyStorageProvider
 from immich_ai_curator.config import load_config
 from immich_ai_curator.plugins.delete_recommendation import DeleteRecommendationPlugin
@@ -12,7 +13,13 @@ from immich_ai_curator.plugins.smart_album import SmartAlbumPlugin
 from immich_ai_curator.plugins.vlm import VLMPlugin
 from immich_ai_curator.services.asset_provider import AssetProvider
 from immich_ai_curator.services.storage import StorageProvider
-from immich_ai_curator.services.vertical_slice import FactValidator, MockObservationProvider, SemanticMemory, SimpleReasoningEngine, VerticalSliceService
+from immich_ai_curator.services.vertical_slice import (
+    FactValidator,
+    MockObservationProvider,
+    SemanticMemory,
+    SimpleReasoningEngine,
+    VerticalSliceService,
+)
 
 
 class AnalysisService:
@@ -30,46 +37,81 @@ class AnalysisService:
         self.storage = storage or SQLAlchemyStorageProvider()
         self._results_by_asset: dict[str, dict[str, Any]] = {}
 
-    async def analyze_asset(self, asset_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        data = payload or {"asset_id": asset_id}
-        results: dict[str, Any] = {}
-        asset = self.asset_provider.fetch_asset(asset_id)
-        data["asset"] = asset
+    @property
+    def demo_reasoning_enabled(self) -> bool:
+        service_settings = getattr(self.settings, "service", None)
+        return bool(getattr(service_settings, "enable_demo_reasoning", False))
 
-        for plugin_name in self.settings.plugins.enabled:
+    async def analyze_asset(self, asset_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        data = dict(payload or {"asset_id": asset_id})
+        data["asset_id"] = asset_id
+        results: dict[str, Any] = {}
+        if self.asset_provider is None:
+            asset = {"id": asset_id}
+        elif hasattr(self.asset_provider, "fetch_asset_async"):
+            asset = await self.asset_provider.fetch_asset_async(asset_id)
+        else:
+            asset = self.asset_provider.fetch_asset(asset_id)
+        data["asset"] = asset
+        fetch_thumbnail = getattr(self.asset_provider, "fetch_thumbnail", None)
+        if fetch_thumbnail is not None:
+            try:
+                data["asset_bytes"] = await fetch_thumbnail(asset_id)
+            except ImmichError as exc:
+                data["media_error"] = str(exc)
+                data["asset_bytes"] = None
+
+            candidate_ids = data.get("duplicate_candidate_ids", [])
+            if isinstance(candidate_ids, list):
+                candidates: list[dict[str, Any]] = []
+                for candidate_id in candidate_ids:
+                    if not isinstance(candidate_id, str) or candidate_id == asset_id:
+                        continue
+                    try:
+                        candidate_bytes = await fetch_thumbnail(candidate_id)
+                    except ImmichError:
+                        continue
+                    candidates.append({"asset_id": candidate_id, "bytes": candidate_bytes})
+                data["duplicate_candidates"] = candidates
+
+        enabled_plugins = set(self.settings.plugins.enabled) - set(getattr(self.settings.plugins, "disabled", []))
+        for plugin_name in enabled_plugins:
             plugin = self.plugins.get(plugin_name)
             if plugin is None:
                 continue
             results[plugin_name] = await plugin.run(data)
 
-        vertical_slice_service = VerticalSliceService(
-            provider=MockObservationProvider(),
-            validator=FactValidator(),
-            memory=SemanticMemory(storage=self.storage),
-            reasoning=SimpleReasoningEngine(),
-            storage=self.storage,
-        )
-        slice_result = await vertical_slice_service.run(goal="reduce clutter")
+        if self.demo_reasoning_enabled:
+            vertical_slice_service = VerticalSliceService(
+                provider=MockObservationProvider(asset_id=asset_id),
+                validator=FactValidator(),
+                memory=SemanticMemory(storage=self.storage),
+                reasoning=SimpleReasoningEngine(),
+                storage=self.storage,
+            )
+            slice_result = await vertical_slice_service.run(goal="reduce clutter", asset_id=asset_id)
+            facts = slice_result["facts"]
+            recommendation = slice_result["recommendation"]
+            observations = slice_result.get("observations", [])
+            evidence = slice_result.get("evidence", [])
+            knowledge = slice_result.get("knowledge", [])
+        else:
+            facts = []
+            observations = []
+            evidence = []
+            knowledge = []
+            recommendation = {
+                "action": "noop",
+                "confidence": 0.0,
+                "explanation": "No production reasoning provider is configured.",
+            }
 
         explanation = {
-            "observations": [{"source": "mock", "payload": {"asset_id": asset_id, "duplicate_of": "asset-2"}}],
-            "evidence": [
-                {
-                    "kind": "duplicate_signal",
-                    "confidence": fact["confidence"],
-                    "source": fact["source"],
-                }
-                for fact in slice_result["facts"]
-            ],
-            "facts": slice_result["facts"],
-            "knowledge": [
-                {
-                    "statement": fact["statement"],
-                    "confidence": fact["confidence"],
-                }
-                for fact in slice_result["facts"]
-            ],
-            "recommendation": slice_result["recommendation"],
+            "observations": observations,
+            "evidence": evidence,
+            "facts": facts,
+            "knowledge": knowledge,
+            "recommendation": recommendation,
         }
 
         analysis_result = {
@@ -77,7 +119,7 @@ class AnalysisService:
             "asset": asset,
             "results": results,
             "confidence_threshold": self.settings.thresholds.confidence_min,
-            "recommendation": slice_result["recommendation"],
+            "recommendation": recommendation,
             "explanation": explanation,
         }
         self._results_by_asset[asset_id] = analysis_result

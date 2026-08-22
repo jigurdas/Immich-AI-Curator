@@ -27,3 +27,15 @@ where = ["src"]
 
 [project.scripts]
 immich-ai-curator = "immich_ai_curator.cli:main"
+
+[tool.pytest.ini_options]
+markers = [
+    "integration: tests that exercise the service through a real HTTP fixture server",
+]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 120
+
+[tool.ruff.lint]
+ignore = ["B008"]

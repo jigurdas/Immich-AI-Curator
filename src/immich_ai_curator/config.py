@@ -1,7 +1,7 @@
-import logging
 import os
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import BaseModel, Field, ValidationError
@@ -10,7 +10,8 @@ from pydantic_settings import BaseSettings
 
 class ServiceConfig(BaseModel):
     name: str = "immich-ai-curator"
-    debug: bool = True
+    debug: bool = False
+    enable_demo_reasoning: bool = False
     host: str = "0.0.0.0"
     port: int = 8000
 
@@ -22,10 +23,17 @@ class ImmichConfig(BaseModel):
 
     @classmethod
     def from_env(cls) -> "ImmichConfig":
-        return cls(
-            api_base_url=os.getenv("IMMICH_URL") or os.getenv("IMMICH_API_BASE_URL") or cls.__fields__["api_base_url"].default,
-            api_key=os.getenv("IMMICH_API_KEY") or cls.__fields__["api_key"].default,
-        )
+        api_base_url = os.getenv("IMMICH_URL")
+        if api_base_url is None:
+            api_base_url = os.getenv("IMMICH_API_BASE_URL")
+        if api_base_url is None:
+            api_base_url = cls.model_fields["api_base_url"].default
+
+        api_key = os.getenv("IMMICH_API_KEY")
+        if api_key is None:
+            api_key = cls.model_fields["api_key"].default
+
+        return cls(api_base_url=api_base_url, api_key=api_key)
 
 
 class PluginsConfig(BaseModel):
@@ -91,4 +99,7 @@ def validate_startup_config(settings: AppSettings | None = None) -> AppSettings:
         raise ValueError("IMMICH_API_KEY must be set to a non-default value")
     if not resolved.immich.api_base_url:
         raise ValueError("IMMICH_API_BASE_URL must be configured")
+    parsed_url = urlsplit(resolved.immich.api_base_url)
+    if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
+        raise ValueError("IMMICH_API_BASE_URL must be an absolute HTTP(S) URL")
     return resolved

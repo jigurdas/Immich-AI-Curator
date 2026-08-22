@@ -1,6 +1,7 @@
 service:
   name: immich-ai-curator
-  debug: true
+  debug: false
+  enable_demo_reasoning: false
   host: 0.0.0.0
   port: 8000
 

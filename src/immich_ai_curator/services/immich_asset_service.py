@@ -16,8 +16,8 @@ class ImmichAssetProvider(AssetProvider):
             api_key=self.settings.immich.api_key,
         )
 
-    def fetch_asset(self, asset_id: str) -> dict[str, Any]:
-        payload = self.client.get_asset(asset_id)
+    @staticmethod
+    def _to_dict(payload: dict[str, Any]) -> dict[str, Any]:
         domain_asset = map_immich_asset(payload)
         return {
             "id": domain_asset.id,
@@ -28,3 +28,12 @@ class ImmichAssetProvider(AssetProvider):
             "thumbhash": domain_asset.thumb_hash,
             "isLive": domain_asset.is_live,
         }
+
+    def fetch_asset(self, asset_id: str) -> dict[str, Any]:
+        return self._to_dict(self.client.get_asset(asset_id))
+
+    async def fetch_asset_async(self, asset_id: str) -> dict[str, Any]:
+        return self._to_dict(await self.client.aget_asset(asset_id))
+
+    async def fetch_thumbnail(self, asset_id: str) -> bytes:
+        return await self.client.aget_thumbnail(asset_id)

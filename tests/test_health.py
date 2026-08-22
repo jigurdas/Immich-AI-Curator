@@ -2,7 +2,6 @@ from fastapi.testclient import TestClient
 
 from immich_ai_curator.main import app
 
-
 client = TestClient(app)
 
 

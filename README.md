@@ -33,6 +33,19 @@ docker compose up --build
 3. Install dependencies with `pip install -r requirements.txt`.
 4. Configure environment variables such as `IMMICH_API_KEY` and `IMMICH_API_BASE_URL`.
 
+## Runtime status
+
+The current alpha release includes a clearly isolated demo reasoning pipeline. It is disabled by default because it uses mock observations and must not be treated as production AI analysis. Enable it only for development demonstrations with:
+
+```yaml
+service:
+  enable_demo_reasoning: true
+```
+
+The VLM, OCR, quality, smart-album, and deletion plugins are still scaffolding. Duplicate detection now performs deterministic exact-content hashing when asset bytes and candidate bytes are supplied; perceptual similarity and library-wide candidate discovery are not implemented yet. Production recommendations remain `noop` unless the reasoning demo is explicitly enabled.
+
+All analysis, facts, recommendation, explanation, and statistics endpoints require the `X-API-Key` header. Set `IMMICH_AI_CURATOR_API_KEY` before starting the service. `/health` remains unauthenticated for container health checks.
+
 ## Docker
 
 ```bash
@@ -64,6 +77,22 @@ python -m immich_ai_curator analyze asset-1
 - `tests` – regression and integration tests
 
 ## Running tests
+
+Run the unit suite without integration tests:
+
+```bash
+python -m pytest -m "not integration"
+```
+
+Run the HTTP integration suite separately:
+
+```bash
+python -m pytest -m integration
+```
+
+The integration tests start a real lightweight TCP HTTP server that implements the Immich-compatible metadata and thumbnail endpoints. They use the actual async `httpx` transport, `ImmichClient`, `ImmichAssetProvider`, `AnalysisService`, and deterministic duplicate detector. No `ImmichClient` mock is used in this suite.
+
+Run everything together with:
 
 ```bash
 python -m pytest
