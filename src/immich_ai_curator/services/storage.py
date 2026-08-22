@@ -40,6 +40,18 @@ class StorageProvider:
     def get_explanation_chains(self, asset_id: str) -> list[dict[str, Any]]:
         raise NotImplementedError
 
+    def store_content_hash(self, asset_id: str, sha256: str) -> None:
+        raise NotImplementedError
+
+    def get_content_hashes(self) -> dict[str, str]:
+        raise NotImplementedError
+
+    def store_discovery_checkpoint(self, run_id: str, asset_id: str, checkpoint: dict[str, Any]) -> None:
+        raise NotImplementedError
+
+    def get_discovery_checkpoints(self, run_id: str) -> dict[str, dict[str, Any]]:
+        raise NotImplementedError
+
 
 class InMemoryStorageProvider(StorageProvider):
     def __init__(self) -> None:
@@ -49,6 +61,8 @@ class InMemoryStorageProvider(StorageProvider):
         self._knowledge: dict[str, list[dict[str, Any]]] = {}
         self._recommendations: dict[str, list[dict[str, Any]]] = {}
         self._explanation_chains: dict[str, list[dict[str, Any]]] = {}
+        self._content_hashes: dict[str, str] = {}
+        self._discovery_checkpoints: dict[tuple[str, str], dict[str, Any]] = {}
 
     def _append(self, store: dict[str, list[dict[str, Any]]], asset_id: str, payload: dict[str, Any]) -> None:
         store.setdefault(asset_id, []).append(payload)
@@ -88,5 +102,21 @@ class InMemoryStorageProvider(StorageProvider):
 
     def get_explanation_chains(self, asset_id: str) -> list[dict[str, Any]]:
         return list(self._explanation_chains.get(asset_id, []))
+
+    def store_content_hash(self, asset_id: str, sha256: str) -> None:
+        self._content_hashes[asset_id] = sha256
+
+    def get_content_hashes(self) -> dict[str, str]:
+        return dict(self._content_hashes)
+
+    def store_discovery_checkpoint(self, run_id: str, asset_id: str, checkpoint: dict[str, Any]) -> None:
+        self._discovery_checkpoints[(run_id, asset_id)] = dict(checkpoint)
+
+    def get_discovery_checkpoints(self, run_id: str) -> dict[str, dict[str, Any]]:
+        return {
+            asset_id: dict(checkpoint)
+            for (checkpoint_run_id, asset_id), checkpoint in self._discovery_checkpoints.items()
+            if checkpoint_run_id == run_id
+        }
 
 

@@ -15,6 +15,7 @@ from immich_ai_curator.adapters.immich.exceptions import ImmichError, ImmichTime
 from immich_ai_curator.api.routes import get_analysis_service, require_api_key
 from immich_ai_curator.main import app
 from immich_ai_curator.services.analysis import AnalysisService
+from immich_ai_curator.services.duplicate_discovery import DuplicateDiscoveryService
 from immich_ai_curator.services.immich_asset_service import ImmichAssetProvider
 from immich_ai_curator.services.storage import InMemoryStorageProvider
 
@@ -30,7 +31,8 @@ class _ImmichFixtureHandler(BaseHTTPRequestHandler):
 
         parts = [part for part in path.split("/") if part]
         asset_id = parts[2] if len(parts) >= 3 and parts[:2] == ["api", "assets"] else None
-        is_thumbnail = len(parts) == 4 and parts[3] == "thumbnail"
+        is_thumbnail = len(parts) == 4 and parts[3] in {"thumbnail", "original"}
+        is_original = len(parts) == 4 and parts[3] == "original"
         if asset_id is None:
             self.send_error(404, "not found")
             return
@@ -43,20 +45,47 @@ class _ImmichFixtureHandler(BaseHTTPRequestHandler):
             self.send_error(404, "thumbnail not found")
             return
 
-        assets = {
-            "asset-a": b"same-image-bytes",
-            "asset-b": b"same-image-bytes",
-            "asset-c": b"different-image-bytes",
-            "missing-media": b"metadata-only",
-        }
+        assets = self.server.asset_bytes
         if asset_id not in assets:
             self.send_error(404, "asset not found")
             return
 
         if is_thumbnail:
-            self._send_bytes(assets[asset_id], "application/octet-stream")
+            if is_original:
+                self._send_bytes(assets[asset_id], "application/octet-stream")
+            else:
+                self._send_bytes(assets[asset_id], "application/octet-stream")
         else:
             self._send_json({"id": asset_id, "originalFileName": f"{asset_id}.jpg", "type": "IMAGE"})
+
+    def do_POST(self) -> None:
+        path = urlparse(self.path).path
+        if self.headers.get("x-api-key") != self.server.api_key or path != "/api/search/metadata":
+            self.send_error(404, "not found")
+            return
+        length = int(self.headers.get("content-length", "0"))
+        request = json.loads(self.rfile.read(length) or b"{}")
+        page = int(request.get("page", 1))
+        size = int(request.get("size", 100))
+        assets = [
+            {"id": asset_id, "originalFileName": f"{asset_id}.jpg", "type": "IMAGE"}
+            for asset_id in self.server.asset_bytes
+        ]
+        start = (page - 1) * size
+        items = assets[start : start + size]
+        next_page = str(page + 1) if start + size < len(assets) else None
+        self._send_json(
+            {
+                "albums": [],
+                "assets": {
+                    "items": items,
+                    "count": len(items),
+                    "total": len(assets),
+                    "nextPage": next_page,
+                    "facets": [],
+                },
+            }
+        )
 
     def _send_json(self, payload: dict) -> None:
         body = json.dumps(payload).encode()
@@ -81,6 +110,12 @@ class ImmichFixtureServer(ThreadingHTTPServer):
     def __init__(self) -> None:
         super().__init__(("127.0.0.1", 0), _ImmichFixtureHandler)
         self.api_key = "immich-fixture-key"
+        self.asset_bytes = {
+            "asset-a": b"same-image-bytes",
+            "asset-b": b"same-image-bytes",
+            "asset-c": b"different-image-bytes",
+            "missing-media": b"metadata-only",
+        }
         self.thread = threading.Thread(target=self.serve_forever, daemon=True)
 
     @property
@@ -116,6 +151,9 @@ def make_service(server: ImmichFixtureServer, *, timeout: float = 5.0) -> Analys
     provider = ImmichAssetProvider(settings=settings)
     provider.client.timeout = timeout
     provider.client.thumbnail_timeout = timeout
+    provider.client.read_timeout = timeout
+    provider.client.request_timeout = httpx.Timeout(timeout, connect=timeout, read=timeout, write=timeout, pool=timeout)
+    provider.client.media_timeout = httpx.Timeout(timeout, connect=timeout, read=timeout, write=timeout, pool=timeout)
     return AnalysisService(settings=settings, asset_provider=provider, storage=InMemoryStorageProvider())
 
 
@@ -183,6 +221,52 @@ async def test_immich_timeout_and_5xx_are_mapped(immich_server: ImmichFixtureSer
 
 @pytest.mark.integration
 @pytest.mark.asyncio
+async def test_library_wide_discovery_uses_paginated_hash_index(immich_server: ImmichFixtureServer) -> None:
+    storage = InMemoryStorageProvider()
+    provider = ImmichAssetProvider(
+        settings=SimpleNamespace(
+            immich=SimpleNamespace(api_base_url=immich_server.base_url, api_key=immich_server.api_key)
+        )
+    )
+
+    result = await DuplicateDiscoveryService(provider.client, storage, page_size=2).discover()
+
+    assert result["assets_seen"] == 4
+    assert result["unavailable_assets"][0]["asset_id"] == "missing-media"
+    assert "not found" in result["unavailable_assets"][0]["reason"]
+    assert result["duplicate_groups"] == [
+        {
+            "sha256": "".join(__import__("hashlib").sha256(b"same-image-bytes").hexdigest()),
+            "asset_ids": ["asset-a", "asset-b"],
+            "size": 2,
+        }
+    ]
+    assert len(storage.get_content_hashes()) == 3
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_library_wide_discovery_scales_by_hash_index(immich_server: ImmichFixtureServer) -> None:
+    immich_server.asset_bytes = {
+        f"asset-{index:03d}": f"content-{index // 2:03d}".encode() for index in range(120)
+    }
+    storage = InMemoryStorageProvider()
+    provider = ImmichAssetProvider(
+        settings=SimpleNamespace(
+            immich=SimpleNamespace(api_base_url=immich_server.base_url, api_key=immich_server.api_key)
+        )
+    )
+
+    result = await DuplicateDiscoveryService(provider.client, storage, page_size=13).discover()
+
+    assert result["assets_seen"] == 120
+    assert len(result["duplicate_groups"]) == 60
+    assert all(group["size"] == 2 for group in result["duplicate_groups"])
+    assert len(storage.get_content_hashes()) == 120
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
 async def test_curator_auth_cannot_be_bypassed_in_async_api_flow(monkeypatch, immich_server: ImmichFixtureServer) -> None:
     service = make_service(immich_server)
     monkeypatch.setenv("IMMICH_AI_CURATOR_API_KEY", "curator-secret")
@@ -200,6 +284,11 @@ async def test_curator_auth_cannot_be_bypassed_in_async_api_flow(monkeypatch, im
                 json={"asset_id": "asset-a", "duplicate_candidate_ids": ["asset-b"]},
                 headers={"X-API-Key": "curator-secret"},
             )
+            discovery = await client.post(
+                "/api/duplicates/discover",
+                json={"page_size": 2},
+                headers={"X-API-Key": "curator-secret"},
+            )
     finally:
         if previous_auth_override is None:
             app.dependency_overrides.pop(require_api_key, None)
@@ -214,3 +303,5 @@ async def test_curator_auth_cannot_be_bypassed_in_async_api_flow(monkeypatch, im
     assert invalid.status_code == 401
     assert valid.status_code == 200
     assert valid.json()["results"]["duplicate_detector"]["is_duplicate"] is True
+    assert discovery.status_code == 200
+    assert discovery.json()["duplicate_groups"][0]["asset_ids"] == ["asset-a", "asset-b"]
