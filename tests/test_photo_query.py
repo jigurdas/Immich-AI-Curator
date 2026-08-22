@@ -100,7 +100,7 @@ def test_parser_rejects_unsupported_or_empty_queries(query: str) -> None:
 async def test_intersection_is_deterministic_deduplicated_and_explainable() -> None:
     provider = StubIntelligenceProvider(
         people=person_match(),
-        person_assets=person_assets("asset-c", "asset-b", "asset-b", "asset-a", total=8, next_page=2),
+        person_assets=person_assets("asset-c", "asset-b", "asset-b", "asset-a", total=4),
         smart_assets=smart_assets("asset-z", "asset-b", "asset-b", "asset-a", total=4),
     )
 
@@ -111,11 +111,11 @@ async def test_intersection_is_deterministic_deduplicated_and_explainable() -> N
     assert [asset.asset_id for asset in result.results] == ["asset-a", "asset-b"]
     assert all(len(asset.signals) == 2 for asset in result.results)
     payload = result.to_dict()
-    assert payload["signals"][0]["truncated"] is True
+    assert payload["signals"][0]["truncated"] is False
     assert "intersecting 3 assets matching person 'Andrii' and 3 assets matching Smart Search query 'red Subaru'" in payload["explanation"]["summary"]
     assert provider.people_calls == ["Andrii"]
-    assert provider.person_asset_calls == [("person-1", 1, 3)]
-    assert provider.smart_calls == [("red Subaru", 1, 3)]
+    assert provider.person_asset_calls == [("person-1", 1, 10)]
+    assert provider.smart_calls == [("red Subaru", 1, 10)]
 
 
 @pytest.mark.asyncio

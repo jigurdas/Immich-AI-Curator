@@ -46,6 +46,14 @@ class QuerySignalResponse(BaseModel):
     limit: int
     truncated: bool
     used: bool
+    pages_examined: int
+    page_budget: int
+    examined_candidates: int
+    candidate_budget: int
+    unique_candidates: int
+    request_count: int
+    stop_reason: str | None
+    failed_page: int | None
     error_reason: str | None
     person_id: str | None
     person_name: str | None
