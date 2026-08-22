@@ -95,8 +95,15 @@ class ImmichFaceContext:
 @dataclass(frozen=True, slots=True)
 class ImmichPersonContext:
     person_id: str
+    display_name: str | None
     is_hidden: bool
     is_favorite: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ImmichPersonMatch:
+    person_id: str
+    display_name: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +131,15 @@ class ImmichSmartSearchPage:
     query_type: str
     asset_ids: tuple[str, ...]
     next_page: int | None
+    total: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ImmichPersonAssetSearchPage:
+    person_id: str
+    asset_ids: tuple[str, ...]
+    next_page: int | None
+    total: int | None = None
 
 
 class IntelligenceProvider(ABC):
@@ -143,6 +159,16 @@ class IntelligenceProvider(ABC):
 
     @abstractmethod
     async def list_people(self, page: int = 1, size: int = 100) -> IntelligenceSignal[ImmichPeoplePage]:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def search_people(self, name: str) -> IntelligenceSignal[tuple[ImmichPersonMatch, ...]]:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def search_assets_by_person(
+        self, person_id: str, page: int = 1, size: int = 50
+    ) -> IntelligenceSignal[ImmichPersonAssetSearchPage]:
         raise NotImplementedError
 
     @abstractmethod

@@ -1,7 +1,7 @@
 import os
 import secrets
 from functools import lru_cache
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path
 from pydantic import BaseModel, Field
@@ -23,6 +23,56 @@ class DuplicateDiscoveryRequest(BaseModel):
     run_id: str = Field(default="default", min_length=1, max_length=128)
     max_assets: int | None = Field(default=None, ge=1, le=100000)
     resume: bool = True
+
+
+class PhotoQueryRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=500)
+    limit: int = Field(default=50, ge=1, le=100)
+
+
+class ParsedPhotoQueryResponse(BaseModel):
+    person_name: str | None
+    semantic_query: str | None
+
+
+class QuerySignalResponse(BaseModel):
+    signal: Literal["person", "smart_search"]
+    status: Literal["available", "unavailable", "failed"]
+    source: str
+    source_version: str
+    requested_value: str
+    count: int | None
+    total_count: int | None
+    limit: int
+    truncated: bool
+    used: bool
+    error_reason: str | None
+    person_id: str | None
+    person_name: str | None
+
+
+class QueryAssetResponse(BaseModel):
+    asset_id: str
+    signals: list[QuerySignalResponse]
+
+
+class QueryExplanationResponse(BaseModel):
+    summary: str
+    combination: Literal["intersection", "person_only", "semantic_only"] | None
+
+
+class PhotoQueryResponse(BaseModel):
+    status: Literal["completed", "partial", "unsupported_query", "unavailable", "failed"]
+    query: str
+    normalized_query: str
+    parsed_query: ParsedPhotoQueryResponse | None
+    results: list[QueryAssetResponse]
+    count: int
+    explanation: QueryExplanationResponse
+    signals: list[QuerySignalResponse]
+    unavailable_signals: list[QuerySignalResponse]
+    failed_signals: list[QuerySignalResponse]
+    reason: str | None
 
 
 AssetId = Annotated[str, Path(min_length=1, max_length=255)]
@@ -68,6 +118,15 @@ async def analyze(
     if not result:
         raise HTTPException(status_code=500, detail="Analysis failed")
     return result
+
+
+@router.post("/query", response_model=PhotoQueryResponse)
+async def query_photos(
+    request: PhotoQueryRequest,
+    analysis_service: AnalysisService = Depends(get_analysis_service),
+    _: None = Depends(require_api_key),
+) -> dict[str, object]:
+    return await analysis_service.query_photos(request.query, limit=request.limit)
 
 
 @router.post("/duplicates/discover")

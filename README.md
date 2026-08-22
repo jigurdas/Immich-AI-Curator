@@ -79,6 +79,8 @@ The repository currently contains a tested alpha foundation:
 - real-TCP integration fixtures using `httpx`, rather than a mocked Immich client;
 - durable local storage abstractions;
 - **Curator Exact Evidence Provider**: page-by-page exact-content discovery that streams original media, computes SHA-256, isolates per-asset failures, checkpoints progress, resumes safely and groups equal hashes through a hash index;
+- a versioned, typed and read-only **Immich v3 Intelligence Adapter** for supported person, person-asset, Smart Search and context signals, with bounded response/timeout handling;
+- a protected deterministic **conversational photo-query backend** that parses a small documented query grammar, aggregates supported Immich person and Smart Search candidates, and returns explainable asset IDs without media download;
 - a disabled-by-default demo reasoning path using mock observations only.
 
 The exact SHA-256 feature is retained as one evidence source, not as the product identity:
@@ -96,17 +98,19 @@ source: immich
 signal: duplicate_group
 ```
 
-### In progress
+### Implemented query scope and limits
 
-A minimal, versioned **Immich v3 Intelligence Adapter** is being built to read and normalize existing Immich signals safely. Its scope is read-only duplicate groups, minimal asset context, people/faces context, albums, stacks and bounded Smart Search capability. It enforces typed availability states and response/timeout limits; it does not download originals or thumbnails for analysis.
+`POST /api/query` currently supports only explicit deterministic English-like patterns: `find <person>`, `find <person> in front of <scene>` (also `near` or `with`), and `search <scene>`. It resolves the person through Immich `GET /search/person`, retrieves bounded person candidates through Immich `POST /search/metadata` with `personIds`, optionally uses bounded Immich Smart Search, and applies stable intersection or explicit single-signal fallback. The response preserves `available`, `unavailable` and `failed` signal states, limit/truncation metadata, source provenance and a deterministic explanation.
+
+It does not claim general natural-language understanding. If a requested signal is unavailable, Curator returns an explicit partial or unavailable result; it does not download originals/thumbnails or invoke local media analysis.
 
 ### Planned
 
 The following are deliberately not implemented yet:
 
-- natural-language intent understanding and query planning;
-- conversational search API or web UI;
-- context aggregation, ranking and explanation over a user request;
+- general natural-language intent understanding and LLM-backed query planning;
+- conversational web UI;
+- richer context aggregation and ranking beyond the first deterministic person/scene slice;
 - event/moment inference and LLM summaries;
 - mutation workflows for tags, titles, descriptions or organisation;
 - custom perceptual hashing, custom embeddings, custom CLIP, custom face recognition and custom OCR.
@@ -115,7 +119,7 @@ The local VLM, OCR, quality, smart-album and deletion plugins remain alpha scaff
 
 ## First product vertical slice
 
-The next real Curator experience is planned as **conversational photo search**:
+The first backend **conversational photo search** vertical slice is implemented with a small deterministic grammar and a protected API:
 
 ```text
 User: “Find Andrii in front of a red Subaru.”
@@ -129,13 +133,13 @@ Aggregate candidate context
 Return results with an explanation of the selected signals
 ```
 
-No current endpoint claims to complete this flow. The next implementation should first establish the query/signal boundary and deterministic explanation contract before adding an LLM or a UI.
+The implementation deliberately establishes the query/signal boundary and deterministic explanation contract before any LLM or UI. General conversational language understanding remains planned.
 
 ## Safety boundary
 
 All existing Immich integrations are designed to be read-only unless a separate, explicitly approved workflow says otherwise. Curator does not modify the Immich database directly and does not automatically delete media.
 
-The `/health` endpoint is unauthenticated for container checks. Analysis, facts, recommendation, explanation, statistics and exact-discovery endpoints require `X-API-Key`; set `IMMICH_AI_CURATOR_API_KEY` before starting the service.
+The `/health` endpoint is unauthenticated for container checks. Query, analysis, facts, recommendation, explanation, statistics and exact-discovery endpoints require `X-API-Key`; set `IMMICH_AI_CURATOR_API_KEY` before starting the service.
 
 ## Quick start
 
@@ -159,6 +163,7 @@ Configure `IMMICH_API_KEY` and `IMMICH_API_BASE_URL` before making authenticated
 | Endpoint | Current purpose |
 |---|---|
 | `GET /health` | Unauthenticated container health check. |
+| `POST /api/query` | Deterministic first-slice query API for supported `find <person>`, `find <person> in front of <scene>`, and `search <scene>` patterns. It returns bounded, explainable Immich-backed asset IDs. |
 | `POST /api/analyze` and `POST /api/analysis/{asset_id}` | Alpha analysis surface. |
 | `GET /api/facts/{asset_id}` | Returns facts from the disabled-by-default demo reasoning path when enabled. |
 | `GET /api/recommendations/{asset_id}` and `GET /api/explanation/{asset_id}` | Alpha/demo response surfaces; production recommendation defaults to `noop`. |

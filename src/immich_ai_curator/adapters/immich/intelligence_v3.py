@@ -13,7 +13,9 @@ from immich_ai_curator.services.intelligence import (
     ImmichDuplicateGroup,
     ImmichFaceContext,
     ImmichPeoplePage,
+    ImmichPersonAssetSearchPage,
     ImmichPersonContext,
+    ImmichPersonMatch,
     ImmichSmartSearchPage,
     ImmichStackContext,
     IntelligenceProvider,
@@ -135,6 +137,49 @@ class ImmichV3IntelligenceAdapter(IntelligenceProvider):
             return IntelligenceSignal.failed("malformed_response")
         return IntelligenceSignal.available(page_result, signal_present=bool(people))
 
+    async def search_people(self, name: str) -> IntelligenceSignal[tuple[ImmichPersonMatch, ...]]:
+        if not name or not name.strip():
+            raise ValueError("name is required")
+        payload, failure = await self._request_json(
+            "GET", "/search/person", params={"name": name.strip(), "withHidden": False}
+        )
+        if failure is not None:
+            return failure
+        try:
+            if not isinstance(payload, list):
+                raise TypeError
+            matches = tuple(self._parse_person_match(item) for item in payload)
+        except (TypeError, ValueError):
+            return IntelligenceSignal.failed("malformed_response")
+        return IntelligenceSignal.available(matches, signal_present=bool(matches))
+
+    async def search_assets_by_person(
+        self, person_id: str, page: int = 1, size: int = 50
+    ) -> IntelligenceSignal[ImmichPersonAssetSearchPage]:
+        if not person_id:
+            raise ValueError("person_id is required")
+        self._validate_page(page, size)
+        payload, failure = await self._request_json(
+            "POST",
+            "/search/metadata",
+            json_body={"personIds": [person_id], "page": page, "size": size},
+        )
+        if failure is not None:
+            return failure
+        try:
+            asset_ids, next_page, total = self._parse_asset_search_page(payload)
+        except (TypeError, ValueError):
+            return IntelligenceSignal.failed("malformed_response")
+        return IntelligenceSignal.available(
+            ImmichPersonAssetSearchPage(
+                person_id=person_id,
+                asset_ids=asset_ids,
+                next_page=next_page,
+                total=total,
+            ),
+            signal_present=bool(asset_ids),
+        )
+
     async def list_albums(self) -> IntelligenceSignal[tuple[ImmichAlbumContext, ...]]:
         payload, failure = await self._request_json("GET", "/albums")
         if failure is not None:
@@ -175,20 +220,16 @@ class ImmichV3IntelligenceAdapter(IntelligenceProvider):
         if failure is not None:
             return failure
         try:
-            if not isinstance(payload, dict):
-                raise TypeError
-            assets = payload.get("assets")
-            if not isinstance(assets, dict):
-                raise TypeError
-            items = assets.get("items")
-            if not isinstance(items, list):
-                raise TypeError
-            asset_ids = tuple(self._required_string(item, "id") for item in items)
-            next_page = self._next_page(assets.get("nextPage"))
+            asset_ids, next_page, total = self._parse_asset_search_page(payload)
         except (TypeError, ValueError):
             return IntelligenceSignal.failed("malformed_response")
         return IntelligenceSignal.available(
-            ImmichSmartSearchPage(query_type=query_type, asset_ids=asset_ids, next_page=next_page),
+            ImmichSmartSearchPage(
+                query_type=query_type,
+                asset_ids=asset_ids,
+                next_page=next_page,
+                total=total,
+            ),
             signal_present=bool(asset_ids),
         )
 
@@ -197,7 +238,7 @@ class ImmichV3IntelligenceAdapter(IntelligenceProvider):
         method: str,
         path: str,
         *,
-        params: Mapping[str, str | int] | None = None,
+        params: Mapping[str, str | int | bool] | None = None,
         json_body: dict[str, Any] | None = None,
         not_found_reason: str = "capability_or_resource_unavailable",
     ) -> tuple[Any | None, IntelligenceSignal[Any] | None]:
@@ -291,8 +332,34 @@ class ImmichV3IntelligenceAdapter(IntelligenceProvider):
             raise TypeError
         return ImmichPersonContext(
             person_id=ImmichV3IntelligenceAdapter._required_string(payload, "id"),
+            display_name=ImmichV3IntelligenceAdapter._optional_string(payload, "name"),
             is_hidden=ImmichV3IntelligenceAdapter._required_bool(payload, "isHidden"),
             is_favorite=ImmichV3IntelligenceAdapter._required_bool(payload, "isFavorite"),
+        )
+
+    @staticmethod
+    def _parse_person_match(payload: object) -> ImmichPersonMatch:
+        if not isinstance(payload, dict):
+            raise TypeError
+        return ImmichPersonMatch(
+            person_id=ImmichV3IntelligenceAdapter._required_string(payload, "id"),
+            display_name=ImmichV3IntelligenceAdapter._required_string(payload, "name"),
+        )
+
+    @staticmethod
+    def _parse_asset_search_page(payload: object) -> tuple[tuple[str, ...], int | None, int | None]:
+        if not isinstance(payload, dict):
+            raise TypeError
+        assets = payload.get("assets")
+        if not isinstance(assets, dict):
+            raise TypeError
+        items = assets.get("items")
+        if not isinstance(items, list):
+            raise TypeError
+        return (
+            tuple(ImmichV3IntelligenceAdapter._required_string(item, "id") for item in items),
+            ImmichV3IntelligenceAdapter._next_page(assets.get("nextPage")),
+            ImmichV3IntelligenceAdapter._optional_int(assets, "total"),
         )
 
     @staticmethod

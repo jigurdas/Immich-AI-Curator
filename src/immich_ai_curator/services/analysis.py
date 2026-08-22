@@ -15,6 +15,7 @@ from immich_ai_curator.services.asset_provider import AssetProvider
 from immich_ai_curator.services.duplicate_discovery import DuplicateDiscoveryService
 from immich_ai_curator.services.immich_intelligence_provider import ImmichIntelligenceProvider
 from immich_ai_curator.services.intelligence import IntelligenceProvider
+from immich_ai_curator.services.photo_query import PhotoQueryService
 from immich_ai_curator.services.storage import StorageProvider
 from immich_ai_curator.services.vertical_slice import (
     FactValidator,
@@ -56,6 +57,10 @@ class AnalysisService:
         if self.intelligence_provider is None:
             self.intelligence_provider = ImmichIntelligenceProvider(self.settings)
         return self.intelligence_provider
+
+    async def query_photos(self, query: str, limit: int = 50) -> dict[str, Any]:
+        execution = await PhotoQueryService(self.get_immich_intelligence_provider()).execute(query, limit=limit)
+        return execution.to_dict()
 
     async def discover_duplicates(
         self,

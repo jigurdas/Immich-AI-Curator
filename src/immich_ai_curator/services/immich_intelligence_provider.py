@@ -7,6 +7,8 @@ from immich_ai_curator.services.intelligence import (
     ImmichDuplicateGroup,
     ImmichFaceContext,
     ImmichPeoplePage,
+    ImmichPersonAssetSearchPage,
+    ImmichPersonMatch,
     ImmichSmartSearchPage,
     ImmichStackContext,
     IntelligenceProvider,
@@ -40,6 +42,14 @@ class ImmichIntelligenceProvider(IntelligenceProvider):
 
     async def list_people(self, page: int = 1, size: int = 100) -> IntelligenceSignal[ImmichPeoplePage]:
         return await self.adapter.list_people(page=page, size=size)
+
+    async def search_people(self, name: str) -> IntelligenceSignal[tuple[ImmichPersonMatch, ...]]:
+        return await self.adapter.search_people(name=name)
+
+    async def search_assets_by_person(
+        self, person_id: str, page: int = 1, size: int = 50
+    ) -> IntelligenceSignal[ImmichPersonAssetSearchPage]:
+        return await self.adapter.search_assets_by_person(person_id=person_id, page=page, size=size)
 
     async def list_albums(self) -> IntelligenceSignal[tuple[ImmichAlbumContext, ...]]:
         return await self.adapter.list_albums()
