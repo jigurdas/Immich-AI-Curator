@@ -13,6 +13,9 @@ from immich_ai_curator.plugins.smart_album import SmartAlbumPlugin
 from immich_ai_curator.plugins.vlm import VLMPlugin
 from immich_ai_curator.services.asset_provider import AssetProvider
 from immich_ai_curator.services.duplicate_discovery import DuplicateDiscoveryService
+from immich_ai_curator.services.immich_intelligence_provider import ImmichIntelligenceProvider
+from immich_ai_curator.services.intelligence import IntelligenceProvider
+from immich_ai_curator.services.photo_query import PhotoQueryService
 from immich_ai_curator.services.storage import StorageProvider
 from immich_ai_curator.services.vertical_slice import (
     FactValidator,
@@ -24,7 +27,13 @@ from immich_ai_curator.services.vertical_slice import (
 
 
 class AnalysisService:
-    def __init__(self, settings=None, asset_provider: AssetProvider | None = None, storage: StorageProvider | None = None) -> None:
+    def __init__(
+        self,
+        settings=None,
+        asset_provider: AssetProvider | None = None,
+        storage: StorageProvider | None = None,
+        intelligence_provider: IntelligenceProvider | None = None,
+    ) -> None:
         self.settings = settings or load_config()
         self.plugins = {
             "vlm": VLMPlugin(),
@@ -35,6 +44,7 @@ class AnalysisService:
             "smart_album": SmartAlbumPlugin(),
         }
         self.asset_provider = asset_provider
+        self.intelligence_provider = intelligence_provider
         self.storage = storage or SQLAlchemyStorageProvider()
         self._results_by_asset: dict[str, dict[str, Any]] = {}
 
@@ -42,6 +52,15 @@ class AnalysisService:
     def demo_reasoning_enabled(self) -> bool:
         service_settings = getattr(self.settings, "service", None)
         return bool(getattr(service_settings, "enable_demo_reasoning", False))
+
+    def get_immich_intelligence_provider(self) -> IntelligenceProvider:
+        if self.intelligence_provider is None:
+            self.intelligence_provider = ImmichIntelligenceProvider(self.settings)
+        return self.intelligence_provider
+
+    async def query_photos(self, query: str, limit: int = 50) -> dict[str, Any]:
+        execution = await PhotoQueryService(self.get_immich_intelligence_provider()).execute(query, limit=limit)
+        return execution.to_dict()
 
     async def discover_duplicates(
         self,

@@ -1,17 +1,147 @@
 # Immich AI Curator
 
-Immich AI Curator is a standalone, self-hosted Docker service for understanding an Immich photo library with local AI plugins. It never modifies the Immich database directly and never deletes anything automatically.
+> **A future conversational intelligence and reasoning layer for an Immich media library — not another photo analyzer and not a duplicate detector.**
 
-## Architecture overview
+Immich AI Curator is a self-hosted service that will help a person **talk to an Immich media library**. Immich is the primary authoritative source for media, metadata, indexing and intelligence signals **that it exposes through supported interfaces**. Curator’s role is to understand a user request, select available supported Immich signals, combine bounded context, make clearly marked inferences and explain a result.
 
-The project follows a layered architecture with:
-- a FastAPI API layer
-- a service layer for analysis orchestration
-- adapter modules for Immich and storage backends
-- a plugin-based execution model
-- a vertical-slice implementation used for the first alpha release
+The project is deliberately **Immich-first**. Curator must not re-download or re-analyze every photo when Immich already has a supported signal for people, Smart Search, duplicate groups, OCR, EXIF, time, location, albums, stacks, tags or user state.
 
-## Quick Start
+## Vision
+
+The intended experience is conversational rather than detector-first:
+
+```text
+User question
+    ↓
+Intent understanding and query planning
+    ↓
+Supported Immich signal queries
+    ↓
+Context aggregation and reasoning
+    ↓
+Explainable answer or reviewed suggestion
+```
+
+Examples of the intended product experience include:
+
+- “Find Andrii in front of a red Subaru.”
+- “Show screenshots where I searched for a 3D printer.”
+- “What was interesting about my trip to Kyiv in 2023?”
+- “Show the best moments of summer 2024.”
+
+These examples are **product goals**, not claims that natural-language planning or an LLM is implemented today.
+
+## Architecture
+
+```text
+User
+  ↓
+Web UI / API (planned conversational surface)
+  ↓
+AI Curator
+  ├─ intent understanding and query planning (planned)
+  ├─ signal aggregation and context reasoning (planned)
+  └─ explainable results and reviewed suggestions (planned)
+  ↓
+Immich Signals
+  ├─ people and faces
+  ├─ Smart Search
+  ├─ duplicate groups
+  ├─ OCR, EXIF, date/time and location
+  ├─ albums, stacks and tags
+  └─ favorites, archive state and ratings
+  ↓
+Immich
+  └─ storage, indexing, metadata and ML
+```
+
+The implementation keeps endpoint-specific Immich behavior behind versioned adapters. Business services should consume typed **signals**, retain source/provenance and distinguish an empty signal from a failed request or an unavailable Immich capability.
+
+## Core principles
+
+| Principle | Meaning |
+|---|---|
+| **Immich-first intelligence** | Ask whether Immich exposes the needed signal through a supported interface before considering custom media analysis. |
+| **Facts are not inferences** | A provider signal is authoritative data; Curator’s interpretation must remain visibly separate. |
+| **Evidence is traceable** | A result should preserve source, version, availability and the signals that supported it. |
+| **No unnecessary re-analysis** | No custom pHash, dHash, embeddings, CLIP, face recognition or OCR without a measured supported-API gap. |
+| **Privacy and local control** | Curator is self-hosted and avoids copying sensitive original paths, filenames, raw GPS, face coordinates or OCR text into generic logs. |
+| **Human approval for mutations** | Future organisation changes are suggestions first. No destructive automation is enabled by default. |
+
+## Status: implemented, in progress and planned
+
+### Implemented foundation
+
+The repository currently contains a tested alpha foundation:
+
+- protected FastAPI API and configuration validation;
+- asynchronous Immich HTTP client and an isolated Immich v3 metadata-search contract;
+- real-TCP integration fixtures using `httpx`, rather than a mocked Immich client;
+- durable local storage abstractions;
+- **Curator Exact Evidence Provider**: page-by-page exact-content discovery that streams original media, computes SHA-256, isolates per-asset failures, checkpoints progress, resumes safely and groups equal hashes through a hash index;
+- a versioned, typed and read-only **Immich v3 Intelligence Adapter** for supported person, person-asset, Smart Search and context signals, with bounded response/timeout handling;
+- a protected deterministic **conversational photo-query backend** that parses a small documented query grammar, aggregates supported Immich person and Smart Search candidates, and returns explainable asset IDs without media download;
+- a disabled-by-default demo reasoning path using mock observations only.
+
+The exact SHA-256 feature is retained as one evidence source, not as the product identity:
+
+```text
+source: curator
+signal: exact_content_match
+algorithm: sha256
+```
+
+It remains separate from an Immich-provided visual duplicate signal:
+
+```text
+source: immich
+signal: duplicate_group
+```
+
+### Implemented query scope and limits
+
+`POST /api/query` currently supports only explicit deterministic English-like patterns: `find <person>`, `find <person> in front of <scene>` (also `near` or `with`), and `search <scene>`. It resolves the person through Immich `GET /search/person`, retrieves bounded person candidates through Immich `POST /search/metadata` with `personIds`, optionally uses bounded Immich Smart Search, and applies stable intersection or explicit single-signal fallback. The response preserves `available`, `unavailable` and `failed` signal states, limit/truncation metadata, source provenance and a deterministic explanation.
+
+It does not claim general natural-language understanding. If a requested signal is unavailable, Curator returns an explicit partial or unavailable result; it does not download originals/thumbnails or invoke local media analysis.
+
+### Planned
+
+The following are deliberately not implemented yet:
+
+- general natural-language intent understanding and LLM-backed query planning;
+- conversational web UI;
+- richer context aggregation and ranking beyond the first deterministic person/scene slice;
+- event/moment inference and LLM summaries;
+- mutation workflows for tags, titles, descriptions or organisation;
+- custom perceptual hashing, custom embeddings, custom CLIP, custom face recognition and custom OCR.
+
+The local VLM, OCR, quality, smart-album and deletion plugins remain alpha scaffolding. They are not production capabilities and do not define the project roadmap.
+
+## First product vertical slice
+
+The first backend **conversational photo search** vertical slice is implemented with a small deterministic grammar and a protected API:
+
+```text
+User: “Find Andrii in front of a red Subaru.”
+  ↓
+Identify person and semantic constraints
+  ↓
+Query supported Immich people and Smart Search signals
+  ↓
+Aggregate candidate context
+  ↓
+Return results with an explanation of the selected signals
+```
+
+The implementation deliberately establishes the query/signal boundary and deterministic explanation contract before any LLM or UI. General conversational language understanding remains planned.
+
+## Safety boundary
+
+All existing Immich integrations are designed to be read-only unless a separate, explicitly approved workflow says otherwise. Curator does not modify the Immich database directly and does not automatically delete media.
+
+The `/health` endpoint is unauthenticated for container checks. Query, analysis, facts, recommendation, explanation, statistics and exact-discovery endpoints require `X-API-Key`; set `IMMICH_AI_CURATOR_API_KEY` before starting the service.
+
+## Quick start
 
 ```bash
 python3 -m venv .venv
@@ -20,94 +150,66 @@ pip install -r requirements.txt
 python -m immich_ai_curator analyze asset-1
 ```
 
-Or with Docker Compose:
+Or use Docker Compose:
 
 ```bash
 docker compose up --build
 ```
 
-## Installation
+Configure `IMMICH_API_KEY` and `IMMICH_API_BASE_URL` before making authenticated Immich requests. The current CLI/API analysis path is alpha infrastructure, not the planned conversational interface.
 
-1. Clone the repository.
-2. Create a Python virtual environment.
-3. Install dependencies with `pip install -r requirements.txt`.
-4. Configure environment variables such as `IMMICH_API_KEY` and `IMMICH_API_BASE_URL`.
+## Current API surface
 
-## Runtime status
-
-The current alpha release includes a clearly isolated demo reasoning pipeline. It is disabled by default because it uses mock observations and must not be treated as production AI analysis. Enable it only for development demonstrations with:
-
-```yaml
-service:
-  enable_demo_reasoning: true
-```
-
-The VLM, OCR, quality, smart-album, and deletion plugins are still scaffolding. Duplicate discovery uses the Immich v3 `POST /api/search/metadata` contract, retrieves original media, computes deterministic SHA-256 hashes incrementally through a streaming response, and groups equal hashes with a hash index rather than pairwise comparisons. Perceptual similarity is not implemented. Production recommendations remain `noop` unless the reasoning demo is explicitly enabled.
-
-All analysis, facts, recommendation, explanation, and statistics endpoints require the `X-API-Key` header. Set `IMMICH_AI_CURATOR_API_KEY` before starting the service. `/health` remains unauthenticated for container health checks.
-
-## Docker
-
-```bash
-docker compose up --build
-```
-
-## CLI
-
-```bash
-python -m immich_ai_curator analyze asset-1
-```
-
-## API
-
-- GET /health
-- POST /api/analyze
-- POST /api/analysis/{asset_id}
-- GET /api/facts/{asset_id}
-- GET /api/recommendations/{asset_id}
-- GET /api/explanation/{asset_id}
-- GET /api/statistics
-- POST /api/duplicates/discover
+| Endpoint | Current purpose |
+|---|---|
+| `GET /health` | Unauthenticated container health check. |
+| `POST /api/query` | Deterministic first-slice query API for supported `find <person>`, `find <person> in front of <scene>`, and `search <scene>` patterns. It returns bounded, explainable Immich-backed asset IDs. |
+| `POST /api/analyze` and `POST /api/analysis/{asset_id}` | Alpha analysis surface. |
+| `GET /api/facts/{asset_id}` | Returns facts from the disabled-by-default demo reasoning path when enabled. |
+| `GET /api/recommendations/{asset_id}` and `GET /api/explanation/{asset_id}` | Alpha/demo response surfaces; production recommendation defaults to `noop`. |
+| `GET /api/statistics` | Current service statistics. |
+| `POST /api/duplicates/discover` | Curator Exact Evidence Provider: bounded/resumable SHA-256 exact-content discovery. |
 
 ## Project structure
 
-- `src/immich_ai_curator/api` – API routes
-- `src/immich_ai_curator/services` – orchestration and domain services
-- `src/immich_ai_curator/adapters` – integrations such as Immich and storage
-- `src/immich_ai_curator/plugins` – analysis plugins
-- `tests` – regression and integration tests
+| Path | Responsibility |
+|---|---|
+| `src/immich_ai_curator/adapters` | Versioned external boundaries, including Immich and storage adapters. |
+| `src/immich_ai_curator/services` | Signal/evidence orchestration, exact evidence and application services. |
+| `src/immich_ai_curator/api` | Protected service API surface. |
+| `src/immich_ai_curator/plugins` | Legacy alpha plugin scaffolding; not the long-term product centre. |
+| `tests` | Unit, regression and real-HTTP integration coverage. |
+| `ARCHITECTURE_PIVOT_AUDIT.md` | Keep/reposition/deprecate audit for the Immich-first product direction. |
 
-## Running tests
+## Tests
 
-Run the unit suite without integration tests:
+Run non-integration tests:
 
 ```bash
 python -m pytest -m "not integration"
 ```
 
-Run the HTTP integration suite separately:
+Run HTTP integration tests:
 
 ```bash
 python -m pytest -m integration
 ```
 
-The integration tests start a real lightweight TCP HTTP server that implements the confirmed Immich v3 metadata-search response: `POST /api/search/metadata` with `{page, size}` returns `assets.items`, `count`, `total`, `nextPage`, and `facets`. They use the actual async `httpx` transport, `ImmichClient`, `ImmichAssetProvider`, `AnalysisService`, and deterministic duplicate detector. No `ImmichClient` mock is used in this suite.
-
-Library-wide exact duplicate discovery enumerates assets page by page using the v3 `nextPage` value, streams original media, computes one SHA-256 digest per asset without buffering the whole file for hashing, and groups equal digests using a hash index rather than pairwise O(N²) comparisons. Each asset receives a durable checkpoint with status, hash when available, failure reason when applicable, source fingerprint, and timestamp. A failed asset is isolated from the run, is not classified as `duplicate=false`, and can be retried or resumed later. Progress callbacks expose discovered, processed, hashed, failed, skipped/resumed, duplicate-group, current-asset, and elapsed-time state. When `max_assets` is set, it limits new processing attempts; successful resumed assets are skipped without consuming that attempt budget.
-
-Run everything together with:
+Run the full suite:
 
 ```bash
 python -m pytest
 ```
 
+The existing integration suite uses a lightweight TCP Immich-compatible server and real asynchronous HTTP transport. Exact-content discovery validates the confirmed `POST /api/search/metadata` pagination contract and streaming original-media SHA-256 path. Intelligence-adapter tests use read-only fixture endpoints and assert that no original-media or thumbnail request is made by that adapter.
+
 ## Roadmap
 
-The alpha release focuses on a minimal public release with API, CLI, Docker support, health checks, tests, and release readiness.
+The roadmap is organised around product vertical slices rather than increasingly complex duplicate detection. See [ROADMAP.md](ROADMAP.md) for Foundation, conversational photo search, moments, summaries and reviewed organisation.
 
 ## Contributing
 
-Contributions are welcome. Please keep changes focused on release readiness, maintenance, and correctness.
+Contributions should preserve the Immich-first boundary: before adding a new detector or model, document whether Immich already provides the signal through a supported contract. Keep changes focused, evidence-bearing, privacy-conscious and non-destructive by default.
 
 ## License
 

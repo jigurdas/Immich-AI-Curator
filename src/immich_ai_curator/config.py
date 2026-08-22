@@ -20,6 +20,8 @@ class ImmichConfig(BaseModel):
     api_base_url: str = "http://immich-server:2283/api"
     api_key: str = "change-me"
     sync_interval_seconds: int = 300
+    intelligence_timeout_seconds: float = Field(default=5.0, gt=0)
+    intelligence_max_response_bytes: int = Field(default=1_000_000, ge=1)
 
     @classmethod
     def from_env(cls) -> "ImmichConfig":
@@ -33,7 +35,12 @@ class ImmichConfig(BaseModel):
         if api_key is None:
             api_key = cls.model_fields["api_key"].default
 
-        return cls(api_base_url=api_base_url, api_key=api_key)
+        return cls(
+            api_base_url=api_base_url,
+            api_key=api_key,
+            intelligence_timeout_seconds=os.getenv("IMMICH_INTELLIGENCE_TIMEOUT_SECONDS", "15.0"),
+            intelligence_max_response_bytes=os.getenv("IMMICH_INTELLIGENCE_MAX_RESPONSE_BYTES", "1000000"),
+        )
 
 
 class PluginsConfig(BaseModel):

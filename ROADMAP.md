@@ -1,26 +1,110 @@
 # Roadmap
 
-## MVP (v0.1)
-- FastAPI health and analysis endpoints
-- Plugin architecture skeleton
-- Docker compose deployment
-- YAML configuration
-- Local metadata storage
+## Product direction
 
-## v0.2
-- Immich asset sync with official API
-- AI tag generation
-- OCR baseline
-- Quality analysis
-- Smart album recommendations
+Immich AI Curator is becoming a conversational intelligence layer over Immich. The roadmap therefore progresses through user-visible vertical slices:
 
-## v0.3
-- Duplicate detection and deletion suggestions
-- Dashboard statistics
-- Incremental scanning and resume support
+```text
+user intent
+  ↓
+supported Immich signals
+  ↓
+context and evidence
+  ↓
+explicit inference
+  ↓
+explainable answer or reviewed suggestion
+```
 
-## v0.4+
-- GPU acceleration and batch processing
-- Semantic search
-- User preference model
-- Plugin marketplace support
+The roadmap does **not** progress through increasingly complex custom duplicate/perceptual detectors. Immich remains the first source for perception, indexing, metadata and ML signals.
+
+## Foundation — implemented
+
+| Capability | Status | Role in the new direction |
+|---|---|---|
+| Immich connectivity and API-key validation | Implemented | Secure provider foundation. |
+| Asynchronous HTTP client and isolated Immich v3 metadata-search contract | Implemented | Versioned external boundary. |
+| Protected FastAPI surface, Docker and health checks | Implemented | Service foundation. |
+| Real-TCP HTTP integration tests | Implemented | Regression protection for real transport/API flow. |
+| SQLite storage abstraction | Implemented | Future evidence/context persistence foundation. |
+| Checkpointing, resume and per-asset failure isolation | Implemented | Bounded processing pattern; retained as infrastructure. |
+| Curator Exact Evidence Provider (streaming SHA-256) | Implemented | Independent exact-content evidence, not the product centre. |
+
+## Current work — read-only Immich intelligence adapter
+
+The current bounded work is a versioned, typed, read-only adapter for existing Immich signals. It normalizes duplicate groups, minimal asset context, people/faces context, albums, stacks and Smart Search capability. It must retain provenance and typed availability, apply strict timeout/response caps, and never perform media download, model inference or mutation.
+
+This is foundation work, not a completed conversational experience.
+
+## Next — conversational photo search vertical slice
+
+**Goal:** answer one constrained natural-language media question through existing Immich signals and an explainable result.
+
+```text
+User: “Find Andrii in front of a red Subaru.”
+  ↓
+Intent and constraint extraction
+  ↓
+People lookup + Smart Search query
+  ↓
+Bounded candidate aggregation
+  ↓
+Result explanation: which Immich signals selected each candidate
+```
+
+The slice should first define a deterministic query-plan/evidence contract. An LLM, UI and broad autonomous planner remain out of scope until the signal and explanation boundary is proven.
+
+## Then — moments and event context
+
+**Goal:** identify reviewable event candidates from existing structured signals.
+
+```text
+time
++ location
++ people
++ albums
++ stacks
++ favorites
++ duplicate groups
+  ↓
+possible moment / event context
+```
+
+A label such as “Kyiv Trip 2023” must be presented as a Curator **inference**, not as an Immich fact. The user should be able to see the underlying time/location/person/album evidence.
+
+## Then — evidence-grounded summaries
+
+**Goal:** answer questions such as “What was interesting about this trip?” by passing a minimal structured context/evidence bundle to an optional LLM.
+
+This work begins only after the query-plan, evidence and privacy boundary exists. The LLM must not silently become a source of facts, and it must not receive unnecessary raw media or private metadata.
+
+## Then — curated organisation with approval
+
+**Goal:** offer suggestions for tags, event titles, descriptions and organisation.
+
+```text
+Suggestion
+  ↓
+User review
+  ↓
+Explicit approval
+  ↓
+Narrow mutation workflow
+```
+
+No destructive automation, auto-delete, duplicate resolution, archive/favorite changes or uncontrolled metadata edits are planned by default.
+
+## Deferred unless a supported-API gap is demonstrated
+
+The following are not roadmap defaults:
+
+- pHash or dHash;
+- custom embeddings or CLIP inference;
+- custom face recognition;
+- custom OCR;
+- full-library background media analysis;
+- direct Immich database reads;
+- a plugin marketplace;
+- distributed workers.
+
+Each may be reconsidered only when Immich lacks a needed supported capability and a bounded real-world gap has been documented.
