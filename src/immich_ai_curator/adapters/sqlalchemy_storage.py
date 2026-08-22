@@ -58,6 +58,13 @@ class ExplanationChainRecord(Base):
     payload = Column(JSON, nullable=False)
 
 
+class ContentHashRecord(Base):
+    __tablename__ = "content_hashes"
+
+    asset_id = Column(String, primary_key=True)
+    sha256 = Column(String, nullable=False, index=True)
+
+
 class SQLAlchemyStorageProvider(StorageProvider):
     def __init__(self, database_url: str = "sqlite:///./semantic_memory.sqlite") -> None:
         self.engine = create_engine(database_url)
@@ -109,3 +116,17 @@ class SQLAlchemyStorageProvider(StorageProvider):
 
     def get_explanation_chains(self, asset_id: str) -> list[dict[str, Any]]:
         return self._read(ExplanationChainRecord, asset_id)
+
+    def store_content_hash(self, asset_id: str, sha256: str) -> None:
+        with self.session_factory() as session:
+            record = session.get(ContentHashRecord, asset_id)
+            if record is None:
+                session.add(ContentHashRecord(asset_id=asset_id, sha256=sha256))
+            else:
+                record.sha256 = sha256
+            session.commit()
+
+    def get_content_hashes(self) -> dict[str, str]:
+        with self.session_factory() as session:
+            records = session.query(ContentHashRecord).all()
+            return {record.asset_id: record.sha256 for record in records}

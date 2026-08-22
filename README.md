@@ -67,6 +67,7 @@ python -m immich_ai_curator analyze asset-1
 - GET /api/recommendations/{asset_id}
 - GET /api/explanation/{asset_id}
 - GET /api/statistics
+- POST /api/duplicates/discover
 
 ## Project structure
 
@@ -90,7 +91,9 @@ Run the HTTP integration suite separately:
 python -m pytest -m integration
 ```
 
-The integration tests start a real lightweight TCP HTTP server that implements the Immich-compatible metadata and thumbnail endpoints. They use the actual async `httpx` transport, `ImmichClient`, `ImmichAssetProvider`, `AnalysisService`, and deterministic duplicate detector. No `ImmichClient` mock is used in this suite.
+The integration tests start a real lightweight TCP HTTP server that implements the Immich-compatible metadata, thumbnail, original-media, and paginated asset-list endpoints. They use the actual async `httpx` transport, `ImmichClient`, `ImmichAssetProvider`, `AnalysisService`, and deterministic duplicate detector. No `ImmichClient` mock is used in this suite.
+
+Library-wide exact duplicate discovery enumerates assets page by page, retrieves original media bytes, computes one SHA-256 digest per asset, and groups equal digests. It uses a hash index rather than pairwise O(N²) comparisons. Assets whose original media is unavailable are reported separately and never receive a fabricated hash or duplicate result.
 
 Run everything together with:
 

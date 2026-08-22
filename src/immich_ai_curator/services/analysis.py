@@ -12,6 +12,7 @@ from immich_ai_curator.plugins.quality import QualityPlugin
 from immich_ai_curator.plugins.smart_album import SmartAlbumPlugin
 from immich_ai_curator.plugins.vlm import VLMPlugin
 from immich_ai_curator.services.asset_provider import AssetProvider
+from immich_ai_curator.services.duplicate_discovery import DuplicateDiscoveryService
 from immich_ai_curator.services.storage import StorageProvider
 from immich_ai_curator.services.vertical_slice import (
     FactValidator,
@@ -41,6 +42,12 @@ class AnalysisService:
     def demo_reasoning_enabled(self) -> bool:
         service_settings = getattr(self.settings, "service", None)
         return bool(getattr(service_settings, "enable_demo_reasoning", False))
+
+    async def discover_duplicates(self, page_size: int = 100) -> dict[str, Any]:
+        client = getattr(self.asset_provider, "client", None)
+        if client is None:
+            raise RuntimeError("Duplicate discovery requires an Immich asset provider")
+        return await DuplicateDiscoveryService(client, self.storage, page_size=page_size).discover()
 
     async def analyze_asset(self, asset_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         data = dict(payload or {"asset_id": asset_id})

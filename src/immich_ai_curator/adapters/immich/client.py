@@ -63,6 +63,52 @@ class ImmichClient:
 
         return response.json()
 
+    async def alist_assets(self, page: int = 1, size: int = 100) -> list[dict[str, Any]]:
+        url = f"{self.base_url}/assets"
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(
+                    url,
+                    headers={"x-api-key": self.api_key},
+                    params={"page": page, "size": size},
+                    timeout=self.timeout,
+                )
+                response.raise_for_status()
+        except httpx.TimeoutException as exc:
+            raise ImmichTimeoutError("Immich asset listing timed out") from exc
+        except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code if exc.response else None
+            if status_code == 401:
+                raise ImmichAuthenticationError("Invalid Immich API key") from exc
+            raise ImmichError("Immich asset listing failed") from exc
+        except httpx.RequestError as exc:
+            raise ImmichError("Immich asset listing failed") from exc
+
+        payload = response.json()
+        if not isinstance(payload, list):
+            raise ImmichError("Immich asset listing returned an invalid payload")
+        return payload
+
+    async def aget_original(self, asset_id: str) -> bytes:
+        url = f"{self.base_url}/assets/{asset_id}/original"
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(url, headers={"x-api-key": self.api_key}, timeout=self.thumbnail_timeout)
+                response.raise_for_status()
+        except httpx.TimeoutException as exc:
+            raise ImmichTimeoutError("Immich original media request timed out") from exc
+        except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code if exc.response else None
+            if status_code == 401:
+                raise ImmichAuthenticationError("Invalid Immich API key") from exc
+            if status_code == 404:
+                raise ImmichNotFoundError(f"Original media for asset {asset_id} not found") from exc
+            raise ImmichError("Immich original media request failed") from exc
+        except httpx.RequestError as exc:
+            raise ImmichError("Immich original media request failed") from exc
+
+        return response.content
+
     async def aget_thumbnail(self, asset_id: str) -> bytes:
         url = f"{self.base_url}/assets/{asset_id}/thumbnail"
         try:

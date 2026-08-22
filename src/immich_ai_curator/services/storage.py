@@ -40,6 +40,12 @@ class StorageProvider:
     def get_explanation_chains(self, asset_id: str) -> list[dict[str, Any]]:
         raise NotImplementedError
 
+    def store_content_hash(self, asset_id: str, sha256: str) -> None:
+        raise NotImplementedError
+
+    def get_content_hashes(self) -> dict[str, str]:
+        raise NotImplementedError
+
 
 class InMemoryStorageProvider(StorageProvider):
     def __init__(self) -> None:
@@ -49,6 +55,7 @@ class InMemoryStorageProvider(StorageProvider):
         self._knowledge: dict[str, list[dict[str, Any]]] = {}
         self._recommendations: dict[str, list[dict[str, Any]]] = {}
         self._explanation_chains: dict[str, list[dict[str, Any]]] = {}
+        self._content_hashes: dict[str, str] = {}
 
     def _append(self, store: dict[str, list[dict[str, Any]]], asset_id: str, payload: dict[str, Any]) -> None:
         store.setdefault(asset_id, []).append(payload)
@@ -88,5 +95,11 @@ class InMemoryStorageProvider(StorageProvider):
 
     def get_explanation_chains(self, asset_id: str) -> list[dict[str, Any]]:
         return list(self._explanation_chains.get(asset_id, []))
+
+    def store_content_hash(self, asset_id: str, sha256: str) -> None:
+        self._content_hashes[asset_id] = sha256
+
+    def get_content_hashes(self) -> dict[str, str]:
+        return dict(self._content_hashes)
 
 
