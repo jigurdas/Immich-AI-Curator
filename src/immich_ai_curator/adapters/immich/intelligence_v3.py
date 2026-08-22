@@ -38,7 +38,7 @@ class ImmichV3IntelligenceAdapter(IntelligenceProvider):
         base_url: str,
         api_key: str,
         *,
-        timeout_seconds: float = 5.0,
+        timeout_seconds: float = 15.0,
         max_response_bytes: int = 1_000_000,
     ) -> None:
         if not base_url:

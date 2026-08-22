@@ -12,6 +12,14 @@ from immich_ai_curator.services.intelligence import IntelligenceSignal, SignalSt
 from immich_ai_curator.services.storage import InMemoryStorageProvider
 
 
+def test_intelligence_default_timeout_is_conservative_for_bounded_remote_search(monkeypatch) -> None:
+    monkeypatch.delenv("IMMICH_INTELLIGENCE_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.setenv("IMMICH_URL", "https://immich.example/api")
+    monkeypatch.setenv("IMMICH_API_KEY", "test-key")
+
+    assert ImmichConfig.from_env().intelligence_timeout_seconds == 15.0
+
+
 def test_intelligence_limits_are_configurable_from_env(monkeypatch) -> None:
     monkeypatch.setenv("IMMICH_URL", "https://immich.example/api")
     monkeypatch.setenv("IMMICH_API_KEY", "test-key")

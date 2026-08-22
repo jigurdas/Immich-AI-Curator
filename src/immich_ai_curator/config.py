@@ -38,7 +38,7 @@ class ImmichConfig(BaseModel):
         return cls(
             api_base_url=api_base_url,
             api_key=api_key,
-            intelligence_timeout_seconds=os.getenv("IMMICH_INTELLIGENCE_TIMEOUT_SECONDS", "5.0"),
+            intelligence_timeout_seconds=os.getenv("IMMICH_INTELLIGENCE_TIMEOUT_SECONDS", "15.0"),
             intelligence_max_response_bytes=os.getenv("IMMICH_INTELLIGENCE_MAX_RESPONSE_BYTES", "1000000"),
         )
 

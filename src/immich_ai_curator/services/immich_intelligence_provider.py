@@ -26,7 +26,7 @@ class ImmichIntelligenceProvider(IntelligenceProvider):
             adapter = ImmichV3IntelligenceAdapter(
                 immich.api_base_url,
                 immich.api_key,
-                timeout_seconds=getattr(immich, "intelligence_timeout_seconds", 5.0),
+                timeout_seconds=getattr(immich, "intelligence_timeout_seconds", 15.0),
                 max_response_bytes=getattr(immich, "intelligence_max_response_bytes", 1_000_000),
             )
         self.adapter = adapter
