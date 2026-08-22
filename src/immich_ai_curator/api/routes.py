@@ -1,13 +1,21 @@
 from functools import lru_cache
-from typing import Any
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Path
+from pydantic import BaseModel, Field
 
 from immich_ai_curator.services.analysis import AnalysisService
 from immich_ai_curator.services.asset_provider import AssetProvider
 from immich_ai_curator.services.immich_asset_service import ImmichAssetProvider
 
 router = APIRouter(prefix="/api", tags=["core"])
+
+
+class AnalyzeRequest(BaseModel):
+    asset_id: str = Field(min_length=1, max_length=255)
+
+
+AssetId = Annotated[str, Path(min_length=1, max_length=255)]
 
 
 def create_analysis_service(asset_provider: AssetProvider | None = None) -> AnalysisService:
@@ -27,17 +35,17 @@ def health() -> dict[str, object]:
 
 @router.post("/analyze")
 async def analyze(
-    payload: dict[str, Any] | None = None,
+    payload: AnalyzeRequest | None = None,
     analysis_service: AnalysisService = Depends(get_analysis_service),
 ) -> dict[str, object]:
     asset_id = None
     if payload:
-        asset_id = payload.get("asset_id") or payload.get("assetId")
+        asset_id = payload.asset_id
 
     if not asset_id:
         raise HTTPException(status_code=400, detail="asset_id is required")
 
-    result = await analysis_service.analyze_asset(str(asset_id), payload=payload)
+    result = await analysis_service.analyze_asset(asset_id, payload=payload.model_dump() if payload else None)
     if not result:
         raise HTTPException(status_code=500, detail="Analysis failed")
     return result
@@ -45,7 +53,7 @@ async def analyze(
 
 @router.post("/analysis/{asset_id}")
 async def analyze_asset(
-    asset_id: str,
+    asset_id: AssetId,
     analysis_service: AnalysisService = Depends(get_analysis_service),
 ) -> dict[str, object]:
     return await analysis_service.analyze_asset(asset_id, payload={"asset_id": asset_id})
@@ -53,7 +61,7 @@ async def analyze_asset(
 
 @router.get("/facts/{asset_id}")
 def get_facts(
-    asset_id: str,
+    asset_id: AssetId,
     analysis_service: AnalysisService = Depends(get_analysis_service),
 ) -> dict[str, object]:
     result = analysis_service.get_facts(asset_id)
@@ -64,7 +72,7 @@ def get_facts(
 
 @router.get("/recommendations/{asset_id}")
 def get_recommendations(
-    asset_id: str,
+    asset_id: AssetId,
     analysis_service: AnalysisService = Depends(get_analysis_service),
 ) -> dict[str, object]:
     result = analysis_service.get_recommendation(asset_id)
@@ -75,7 +83,7 @@ def get_recommendations(
 
 @router.get("/explanation/{asset_id}")
 def get_explanation(
-    asset_id: str,
+    asset_id: AssetId,
     analysis_service: AnalysisService = Depends(get_analysis_service),
 ) -> dict[str, object]:
     result = analysis_service.get_explanation(asset_id)
@@ -86,4 +94,6 @@ def get_explanation(
 
 @router.get("/statistics")
 def statistics(analysis_service: AnalysisService = Depends(get_analysis_service)) -> dict[str, int]:
-    return {"assets_analyzed": 0, "active_plugins": len(analysis_service.settings.plugins.enabled)}
+    enabled = set(analysis_service.settings.plugins.enabled)
+    disabled = set(getattr(analysis_service.settings.plugins, "disabled", []))
+    return {"assets_analyzed": len(analysis_service._results_by_asset), "active_plugins": len(enabled - disabled)}

@@ -57,3 +57,15 @@ def test_path_analysis_endpoint_uses_injected_service() -> None:
 
     assert response.status_code == 200
     assert response.json()["asset_id"] == "asset-2"
+
+
+def test_analyze_rejects_non_string_asset_id() -> None:
+    response = client.post("/api/analyze", json={"asset_id": 123})
+
+    assert response.status_code == 422
+
+
+def test_asset_id_has_a_bounded_length() -> None:
+    response = client.post("/api/analysis/" + "x" * 256)
+
+    assert response.status_code == 422
