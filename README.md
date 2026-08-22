@@ -78,6 +78,22 @@ python -m immich_ai_curator analyze asset-1
 
 ## Running tests
 
+Run the unit suite without integration tests:
+
+```bash
+python -m pytest -m "not integration"
+```
+
+Run the HTTP integration suite separately:
+
+```bash
+python -m pytest -m integration
+```
+
+The integration tests start a real lightweight TCP HTTP server that implements the Immich-compatible metadata and thumbnail endpoints. They use the actual async `httpx` transport, `ImmichClient`, `ImmichAssetProvider`, `AnalysisService`, and deterministic duplicate detector. No `ImmichClient` mock is used in this suite.
+
+Run everything together with:
+
 ```bash
 python -m pytest
 ```

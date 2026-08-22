@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from immich_ai_curator.adapters.immich.exceptions import ImmichError
 from immich_ai_curator.adapters.sqlalchemy_storage import SQLAlchemyStorageProvider
 from immich_ai_curator.config import load_config
 from immich_ai_curator.plugins.delete_recommendation import DeleteRecommendationPlugin
@@ -54,7 +55,24 @@ class AnalysisService:
         data["asset"] = asset
         fetch_thumbnail = getattr(self.asset_provider, "fetch_thumbnail", None)
         if fetch_thumbnail is not None:
-            data["asset_bytes"] = await fetch_thumbnail(asset_id)
+            try:
+                data["asset_bytes"] = await fetch_thumbnail(asset_id)
+            except ImmichError as exc:
+                data["media_error"] = str(exc)
+                data["asset_bytes"] = None
+
+            candidate_ids = data.get("duplicate_candidate_ids", [])
+            if isinstance(candidate_ids, list):
+                candidates: list[dict[str, Any]] = []
+                for candidate_id in candidate_ids:
+                    if not isinstance(candidate_id, str) or candidate_id == asset_id:
+                        continue
+                    try:
+                        candidate_bytes = await fetch_thumbnail(candidate_id)
+                    except ImmichError:
+                        continue
+                    candidates.append({"asset_id": candidate_id, "bytes": candidate_bytes})
+                data["duplicate_candidates"] = candidates
 
         enabled_plugins = set(self.settings.plugins.enabled) - set(getattr(self.settings.plugins, "disabled", []))
         for plugin_name in enabled_plugins:

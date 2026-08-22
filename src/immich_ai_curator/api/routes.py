@@ -15,6 +15,7 @@ router = APIRouter(prefix="/api", tags=["core"])
 
 class AnalyzeRequest(BaseModel):
     asset_id: str = Field(min_length=1, max_length=255)
+    duplicate_candidate_ids: list[str] = Field(default_factory=list, max_length=100)
 
 
 AssetId = Annotated[str, Path(min_length=1, max_length=255)]

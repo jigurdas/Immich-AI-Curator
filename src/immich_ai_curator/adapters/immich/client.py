@@ -14,18 +14,20 @@ from immich_ai_curator.adapters.immich.exceptions import (
 
 
 class ImmichClient:
-    def __init__(self, base_url: str, api_key: str) -> None:
+    def __init__(self, base_url: str, api_key: str, timeout: float = 5.0, thumbnail_timeout: float = 10.0) -> None:
         if not base_url:
             raise ImmichConfigurationError("IMMICH_URL is required")
         if not api_key:
             raise ImmichConfigurationError("IMMICH_API_KEY is required")
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
+        self.timeout = timeout
+        self.thumbnail_timeout = thumbnail_timeout
 
     def get_asset(self, asset_id: str) -> dict[str, Any]:
         url = f"{self.base_url}/assets/{asset_id}"
         try:
-            response = httpx.get(url, headers={"x-api-key": self.api_key}, timeout=5.0)
+            response = httpx.get(url, headers={"x-api-key": self.api_key}, timeout=self.timeout)
             response.raise_for_status()
         except httpx.TimeoutException as exc:
             raise ImmichTimeoutError("Immich request timed out") from exc
@@ -45,7 +47,7 @@ class ImmichClient:
         url = f"{self.base_url}/assets/{asset_id}"
         try:
             async with httpx.AsyncClient() as client:
-                response = await client.get(url, headers={"x-api-key": self.api_key}, timeout=5.0)
+                response = await client.get(url, headers={"x-api-key": self.api_key}, timeout=self.timeout)
                 response.raise_for_status()
         except httpx.TimeoutException as exc:
             raise ImmichTimeoutError("Immich request timed out") from exc
@@ -65,7 +67,7 @@ class ImmichClient:
         url = f"{self.base_url}/assets/{asset_id}/thumbnail"
         try:
             async with httpx.AsyncClient() as client:
-                response = await client.get(url, headers={"x-api-key": self.api_key}, timeout=10.0)
+                response = await client.get(url, headers={"x-api-key": self.api_key}, timeout=self.thumbnail_timeout)
                 response.raise_for_status()
         except httpx.TimeoutException as exc:
             raise ImmichTimeoutError("Immich thumbnail request timed out") from exc
