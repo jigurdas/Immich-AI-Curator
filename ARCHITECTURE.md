@@ -2,7 +2,7 @@
 
 ## Product boundary
 
-Immich AI Curator is a planned **conversational intelligence layer over an Immich media library**. It does not replace Immich. Immich owns media storage, indexing, metadata and machine-learning signals. Curator will interpret a user request, select supported provider capabilities, aggregate context, produce an explainable result and eventually present reviewed organisation suggestions.
+Immich AI Curator is a planned **conversational intelligence layer over an Immich media library**. It does not replace Immich. Immich is the primary authoritative source for media storage, indexing, metadata and intelligence signals **that it exposes through supported interfaces**. Curator will interpret a user request, select available supported provider capabilities, aggregate bounded context, produce an explainable result and eventually present reviewed organisation suggestions.
 
 ```text
 User
@@ -27,9 +27,9 @@ Immich
 
 Every future capability must first answer:
 
-> **Does Immich already know this, and can Curator obtain it through a supported contract?**
+> **Does Immich expose the required signal through a supported contract, and is it available for this request?**
 
-If yes, Curator consumes the authoritative signal. A custom provider is considered only after a documented API gap, a bounded real workload and an explicit privacy/performance design review. Missing Immich capability is represented as an availability state; it must not trigger undisclosed fallback media analysis.
+If yes, Curator consumes the authoritative signal. If the required signal is unavailable or not exposed, Curator returns an explicit unavailable or partial-result state; it does not silently fall back to media analysis. A custom provider is considered only after a documented API gap, a bounded real workload and an explicit privacy/performance design review.
 
 ## Current implementation boundary
 

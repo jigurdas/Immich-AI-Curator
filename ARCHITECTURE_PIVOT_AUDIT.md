@@ -4,13 +4,13 @@
 
 ## Decision frame
 
-> **Immich is the authoritative perception, indexing, storage, metadata and ML source. Curator is the layer that will understand a user request, select supported signals, aggregate context, make clearly marked inferences and explain a result.**
+> **Immich is the primary authoritative source for media, metadata, indexing and intelligence signals that it exposes through supported interfaces. Curator is the layer that will understand a user request, select available supported signals, aggregate bounded context, make clearly marked inferences and explain a result.**
 
 The architectural test for every future capability is:
 
-> **Does Immich already know this, and can Curator obtain it through a supported contract?**
+> **Does Immich expose the required signal through a supported contract, and is it available for this request?**
 
-Only a documented negative answer can justify a custom analysis provider. This audit does not implement an LLM, query planner, web UI, pHash/dHash, custom embedding generation, custom face recognition or custom OCR.
+An unavailable or unexposed signal must produce an explicit unavailable or partial-result state; it cannot silently trigger custom media analysis. Only a documented supported-API gap can justify considering a custom analysis provider. This audit does not implement an LLM, query planner, web UI, pHash/dHash, custom embedding generation, custom face recognition or custom OCR.
 
 ## Component classification
 

@@ -2,7 +2,7 @@
 
 > **A future conversational intelligence and reasoning layer for an Immich media library — not another photo analyzer and not a duplicate detector.**
 
-Immich AI Curator is a self-hosted service that will help a person **talk to an Immich media library**. Immich remains authoritative for media storage, indexing, metadata, search and machine-learning signals. Curator’s role is to understand a user request, select supported Immich signals, combine context, make clearly marked inferences and explain a result.
+Immich AI Curator is a self-hosted service that will help a person **talk to an Immich media library**. Immich is the primary authoritative source for media, metadata, indexing and intelligence signals **that it exposes through supported interfaces**. Curator’s role is to understand a user request, select available supported Immich signals, combine bounded context, make clearly marked inferences and explain a result.
 
 The project is deliberately **Immich-first**. Curator must not re-download or re-analyze every photo when Immich already has a supported signal for people, Smart Search, duplicate groups, OCR, EXIF, time, location, albums, stacks, tags or user state.
 
@@ -61,7 +61,7 @@ The implementation keeps endpoint-specific Immich behavior behind versioned adap
 
 | Principle | Meaning |
 |---|---|
-| **Immich-first intelligence** | Ask whether Immich already knows a fact before adding a custom analysis provider. |
+| **Immich-first intelligence** | Ask whether Immich exposes the needed signal through a supported interface before considering custom media analysis. |
 | **Facts are not inferences** | A provider signal is authoritative data; Curator’s interpretation must remain visibly separate. |
 | **Evidence is traceable** | A result should preserve source, version, availability and the signals that supported it. |
 | **No unnecessary re-analysis** | No custom pHash, dHash, embeddings, CLIP, face recognition or OCR without a measured supported-API gap. |

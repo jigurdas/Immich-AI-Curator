@@ -4,7 +4,7 @@
 
 Immich AI Curator exists to become a **conversational intelligence layer for a personal Immich media library**. It should help a user ask questions about their library, understand the supporting signals, discover relevant context and review safe organisation suggestions.
 
-Immich is the authoritative system for media storage, indexing, metadata and machine-learning capabilities. Curator is not intended to duplicate those layers by default. Its product value is intent understanding, query planning, signal aggregation, context reasoning and explanation.
+Immich is the primary authoritative source for media storage, indexing, metadata and intelligence signals **that it exposes through supported interfaces**. Curator is not intended to duplicate those available layers by default. Its product value is intent understanding, query planning, signal aggregation, context reasoning and explanation.
 
 ## The problem we solve
 
@@ -43,7 +43,7 @@ Immich AI Curator is not:
 
 Every proposed capability begins with one question:
 
-> **Does Immich already know this, and can Curator retrieve the signal through a supported contract?**
+> **Does Immich expose the required signal through a supported contract, and is it available for this request?**
 
 If the answer is yes, Curator should use and preserve the Immich signal with provenance. Only a measured, documented gap justifies considering a custom fallback provider. Absence of a signal is an availability state, not permission to silently download media and run a replacement model.
 
