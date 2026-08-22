@@ -15,7 +15,7 @@ ProgressSink = Callable[[dict[str, Any]], None]
 
 
 class DuplicateDiscoveryService:
-    """Stream original media once, checkpoint each asset, and group equal hashes."""
+    """Stream, checkpoint, and group assets; max_assets limits new attempts, not resumed skips."""
 
     def __init__(self, client: ImmichClient, storage: StorageProvider, page_size: int = 100) -> None:
         if page_size < 1:
@@ -69,8 +69,6 @@ class DuplicateDiscoveryService:
                 asset_id = asset.get("id") if isinstance(asset, dict) else None
                 if not isinstance(asset_id, str) or not asset_id:
                     continue
-                if max_assets is not None and discovered >= max_assets:
-                    break
                 discovered += 1
                 current_asset = asset_id
                 checkpoint = checkpoints.get(asset_id)
@@ -84,6 +82,8 @@ class DuplicateDiscoveryService:
                     report()
                     continue
 
+                if max_assets is not None and hashed + failed >= max_assets:
+                    break
                 try:
                     if hasattr(self.client, "aget_original_sha256"):
                         digest, bytes_read = await self.client.aget_original_sha256(asset_id)
@@ -126,7 +126,7 @@ class DuplicateDiscoveryService:
                     failed += 1
                 report()
 
-            if max_assets is not None and discovered >= max_assets:
+            if max_assets is not None and hashed + failed >= max_assets:
                 break
             if next_page is None:
                 break

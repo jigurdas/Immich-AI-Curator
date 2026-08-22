@@ -94,3 +94,18 @@ async def test_sqlalchemy_checkpoint_survives_provider_recreation(tmp_path) -> N
     assert checkpoint["status"] == "success"
     assert checkpoint["sha256"] == "abc"
     assert checkpoint["source_fingerprint"] == "v1"
+
+
+@pytest.mark.asyncio
+async def test_max_assets_counts_new_attempts_not_resumed_assets() -> None:
+    storage = InMemoryStorageProvider()
+    seed_client = TrackingClient({"a": b"a", "b": b"b", "c": b"c"})
+    await DuplicateDiscoveryService(seed_client, storage, page_size=3).discover(run_id="run-budget", max_assets=3)
+
+    client = TrackingClient({"a": b"a", "b": b"b", "c": b"c", "d": b"d", "e": b"e"})
+    result = await DuplicateDiscoveryService(client, storage, page_size=3).discover(run_id="run-budget", max_assets=2)
+
+    assert result["skipped_resumed"] == 3
+    assert result["hashed"] == 2
+    assert client.original_calls == ["d", "e"]
+    assert result["assets_processed"] == 5
