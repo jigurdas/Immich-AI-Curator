@@ -45,8 +45,16 @@ class AnalysisService:
         data = dict(payload or {"asset_id": asset_id})
         data["asset_id"] = asset_id
         results: dict[str, Any] = {}
-        asset = self.asset_provider.fetch_asset(asset_id) if self.asset_provider else {"id": asset_id}
+        if self.asset_provider is None:
+            asset = {"id": asset_id}
+        elif hasattr(self.asset_provider, "fetch_asset_async"):
+            asset = await self.asset_provider.fetch_asset_async(asset_id)
+        else:
+            asset = self.asset_provider.fetch_asset(asset_id)
         data["asset"] = asset
+        fetch_thumbnail = getattr(self.asset_provider, "fetch_thumbnail", None)
+        if fetch_thumbnail is not None:
+            data["asset_bytes"] = await fetch_thumbnail(asset_id)
 
         enabled_plugins = set(self.settings.plugins.enabled) - set(getattr(self.settings.plugins, "disabled", []))
         for plugin_name in enabled_plugins:

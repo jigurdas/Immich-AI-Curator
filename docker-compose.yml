@@ -8,6 +8,7 @@ services:
     environment:
       IMMICH_API_BASE_URL: ${IMMICH_API_BASE_URL:-http://immich-server:2283/api}
       IMMICH_API_KEY: ${IMMICH_API_KEY:-change-me}
+      IMMICH_AI_CURATOR_API_KEY: ${IMMICH_AI_CURATOR_API_KEY:?Set IMMICH_AI_CURATOR_API_KEY}
       IMMICH_AI_CURATOR_CONFIG: /app/config/config.yaml
     volumes:
       - ./config:/app/config

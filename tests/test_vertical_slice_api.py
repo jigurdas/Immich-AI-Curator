@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
-from immich_ai_curator.api.routes import get_analysis_service
+from immich_ai_curator.api.routes import get_analysis_service, require_api_key
 from immich_ai_curator.main import app
 from immich_ai_curator.services.analysis import AnalysisService
 from immich_ai_curator.services.asset_provider import AssetProvider
@@ -25,6 +25,7 @@ test_service = AnalysisService(
 
 
 app.dependency_overrides[get_analysis_service] = lambda: test_service
+app.dependency_overrides[require_api_key] = lambda: None
 client = TestClient(app)
 
 
@@ -69,3 +70,16 @@ def test_asset_id_has_a_bounded_length() -> None:
     response = client.post("/api/analysis/" + "x" * 256)
 
     assert response.status_code == 422
+
+
+def test_protected_endpoint_rejects_missing_api_key(monkeypatch) -> None:
+    app.dependency_overrides.pop(require_api_key)
+    monkeypatch.setenv("IMMICH_AI_CURATOR_API_KEY", "expected")
+    try:
+        response = client.post("/api/analysis/asset-3")
+        stats_response = client.get("/api/statistics")
+    finally:
+        app.dependency_overrides[require_api_key] = lambda: None
+
+    assert response.status_code == 401
+    assert stats_response.status_code == 401

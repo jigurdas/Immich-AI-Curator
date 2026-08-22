@@ -1,7 +1,9 @@
+import os
+import secrets
 from functools import lru_cache
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, Header, HTTPException, Path
 from pydantic import BaseModel, Field
 
 from immich_ai_curator.services.analysis import AnalysisService
@@ -16,6 +18,14 @@ class AnalyzeRequest(BaseModel):
 
 
 AssetId = Annotated[str, Path(min_length=1, max_length=255)]
+
+
+def require_api_key(x_api_key: str | None = Header(default=None)) -> None:
+    expected_key = os.getenv("IMMICH_AI_CURATOR_API_KEY")
+    if not expected_key:
+        raise HTTPException(status_code=503, detail="API authentication is not configured")
+    if not x_api_key or not secrets.compare_digest(x_api_key, expected_key):
+        raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
 
 def create_analysis_service(asset_provider: AssetProvider | None = None) -> AnalysisService:
@@ -37,6 +47,7 @@ def health() -> dict[str, object]:
 async def analyze(
     payload: AnalyzeRequest | None = None,
     analysis_service: AnalysisService = Depends(get_analysis_service),
+    _: None = Depends(require_api_key),
 ) -> dict[str, object]:
     asset_id = None
     if payload:
@@ -55,6 +66,7 @@ async def analyze(
 async def analyze_asset(
     asset_id: AssetId,
     analysis_service: AnalysisService = Depends(get_analysis_service),
+    _: None = Depends(require_api_key),
 ) -> dict[str, object]:
     return await analysis_service.analyze_asset(asset_id, payload={"asset_id": asset_id})
 
@@ -63,6 +75,7 @@ async def analyze_asset(
 def get_facts(
     asset_id: AssetId,
     analysis_service: AnalysisService = Depends(get_analysis_service),
+    _: None = Depends(require_api_key),
 ) -> dict[str, object]:
     result = analysis_service.get_facts(asset_id)
     if not result["facts"]:
@@ -74,6 +87,7 @@ def get_facts(
 def get_recommendations(
     asset_id: AssetId,
     analysis_service: AnalysisService = Depends(get_analysis_service),
+    _: None = Depends(require_api_key),
 ) -> dict[str, object]:
     result = analysis_service.get_recommendation(asset_id)
     if not result["recommendation"]:
@@ -85,6 +99,7 @@ def get_recommendations(
 def get_explanation(
     asset_id: AssetId,
     analysis_service: AnalysisService = Depends(get_analysis_service),
+    _: None = Depends(require_api_key),
 ) -> dict[str, object]:
     result = analysis_service.get_explanation(asset_id)
     if not result["explanation"]["facts"]:
@@ -93,7 +108,10 @@ def get_explanation(
 
 
 @router.get("/statistics")
-def statistics(analysis_service: AnalysisService = Depends(get_analysis_service)) -> dict[str, int]:
+def statistics(
+    analysis_service: AnalysisService = Depends(get_analysis_service),
+    _: None = Depends(require_api_key),
+) -> dict[str, int]:
     enabled = set(analysis_service.settings.plugins.enabled)
     disabled = set(getattr(analysis_service.settings.plugins, "disabled", []))
     return {"assets_analyzed": len(analysis_service._results_by_asset), "active_plugins": len(enabled - disabled)}

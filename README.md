@@ -42,7 +42,9 @@ service:
   enable_demo_reasoning: true
 ```
 
-The runtime plugins are currently scaffolding and do not yet perform real VLM, OCR, or duplicate inference. Production recommendations are therefore returned as `noop` until a real provider is configured.
+The VLM, OCR, quality, smart-album, and deletion plugins are still scaffolding. Duplicate detection now performs deterministic exact-content hashing when asset bytes and candidate bytes are supplied; perceptual similarity and library-wide candidate discovery are not implemented yet. Production recommendations remain `noop` unless the reasoning demo is explicitly enabled.
+
+All analysis, facts, recommendation, explanation, and statistics endpoints require the `X-API-Key` header. Set `IMMICH_AI_CURATOR_API_KEY` before starting the service. `/health` remains unauthenticated for container health checks.
 
 ## Docker
 

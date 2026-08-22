@@ -40,3 +40,43 @@ class ImmichClient:
             raise ImmichTimeoutError("Immich request failed") from exc
 
         return response.json()
+
+    async def aget_asset(self, asset_id: str) -> dict[str, Any]:
+        url = f"{self.base_url}/assets/{asset_id}"
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(url, headers={"x-api-key": self.api_key}, timeout=5.0)
+                response.raise_for_status()
+        except httpx.TimeoutException as exc:
+            raise ImmichTimeoutError("Immich request timed out") from exc
+        except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code if exc.response else None
+            if status_code == 401:
+                raise ImmichAuthenticationError("Invalid Immich API key") from exc
+            if status_code == 404:
+                raise ImmichNotFoundError(f"Asset {asset_id} not found") from exc
+            raise ImmichError("Immich request failed") from exc
+        except httpx.RequestError as exc:
+            raise ImmichError("Immich request failed") from exc
+
+        return response.json()
+
+    async def aget_thumbnail(self, asset_id: str) -> bytes:
+        url = f"{self.base_url}/assets/{asset_id}/thumbnail"
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(url, headers={"x-api-key": self.api_key}, timeout=10.0)
+                response.raise_for_status()
+        except httpx.TimeoutException as exc:
+            raise ImmichTimeoutError("Immich thumbnail request timed out") from exc
+        except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code if exc.response else None
+            if status_code == 401:
+                raise ImmichAuthenticationError("Invalid Immich API key") from exc
+            if status_code == 404:
+                raise ImmichNotFoundError(f"Thumbnail for asset {asset_id} not found") from exc
+            raise ImmichError("Immich thumbnail request failed") from exc
+        except httpx.RequestError as exc:
+            raise ImmichError("Immich thumbnail request failed") from exc
+
+        return response.content
