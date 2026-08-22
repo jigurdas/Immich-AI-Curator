@@ -168,6 +168,8 @@ class ImmichV3IntelligenceAdapter(IntelligenceProvider):
             return failure
         try:
             asset_ids, next_page, total = self._parse_asset_search_page(payload)
+        except _MalformedNextPage:
+            return IntelligenceSignal.failed("malformed_next_page")
         except (TypeError, ValueError):
             return IntelligenceSignal.failed("malformed_response")
         return IntelligenceSignal.available(
@@ -221,6 +223,8 @@ class ImmichV3IntelligenceAdapter(IntelligenceProvider):
             return failure
         try:
             asset_ids, next_page, total = self._parse_asset_search_page(payload)
+        except _MalformedNextPage:
+            return IntelligenceSignal.failed("malformed_next_page")
         except (TypeError, ValueError):
             return IntelligenceSignal.failed("malformed_response")
         return IntelligenceSignal.available(
@@ -400,13 +404,13 @@ class ImmichV3IntelligenceAdapter(IntelligenceProvider):
         if value in (None, ""):
             return None
         if isinstance(value, bool):
-            raise TypeError
+            raise _MalformedNextPage
         try:
             parsed = int(value)
         except (TypeError, ValueError) as exc:
-            raise ValueError from exc
+            raise _MalformedNextPage from exc
         if parsed < 1:
-            raise ValueError
+            raise _MalformedNextPage
         return parsed
 
     @staticmethod
@@ -484,4 +488,8 @@ class ImmichV3IntelligenceAdapter(IntelligenceProvider):
 
 
 class _ResponseTooLarge(Exception):
+    pass
+
+
+class _MalformedNextPage(Exception):
     pass

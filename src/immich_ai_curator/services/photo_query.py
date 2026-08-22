@@ -35,6 +35,14 @@ class QuerySignal:
     limit: int
     truncated: bool
     used: bool
+    pages_examined: int
+    page_budget: int
+    examined_candidates: int
+    candidate_budget: int
+    unique_candidates: int
+    request_count: int
+    stop_reason: str | None
+    failed_page: int | None
     error_reason: str | None = None
     person_id: str | None = None
     person_name: str | None = None
@@ -51,6 +59,14 @@ class QuerySignal:
             "limit": self.limit,
             "truncated": self.truncated,
             "used": self.used,
+            "pages_examined": self.pages_examined,
+            "page_budget": self.page_budget,
+            "examined_candidates": self.examined_candidates,
+            "candidate_budget": self.candidate_budget,
+            "unique_candidates": self.unique_candidates,
+            "request_count": self.request_count,
+            "stop_reason": self.stop_reason,
+            "failed_page": self.failed_page,
             "error_reason": self.error_reason,
             "person_id": self.person_id,
             "person_name": self.person_name,
@@ -95,10 +111,7 @@ class PhotoQueryExecution:
             ),
             "results": [result.to_dict() for result in self.results],
             "count": len(self.results),
-            "explanation": {
-                "summary": self.explanation,
-                "combination": self.combination,
-            },
+            "explanation": {"summary": self.explanation, "combination": self.combination},
             "signals": [signal.to_dict() for signal in self.signals],
             "unavailable_signals": unavailable,
             "failed_signals": failed,
@@ -122,7 +135,6 @@ class PhotoQueryParser:
         normalized = " ".join(query.split())
         if not normalized:
             return None
-
         person_and_semantic = cls._PERSON_AND_SEMANTIC.fullmatch(normalized)
         if person_and_semantic:
             return ParsedPhotoQuery(
@@ -131,7 +143,6 @@ class PhotoQueryParser:
                 person_name=cls._normalize_person(person_and_semantic.group("person")),
                 semantic_query=cls._normalize_semantic(person_and_semantic.group("semantic")),
             )
-
         person_only = cls._PERSON_ONLY.fullmatch(normalized)
         if person_only:
             return ParsedPhotoQuery(
@@ -140,7 +151,6 @@ class PhotoQueryParser:
                 person_name=cls._normalize_person(person_only.group("person")),
                 semantic_query=None,
             )
-
         semantic_only = cls._SEMANTIC_ONLY.fullmatch(normalized)
         if semantic_only:
             return ParsedPhotoQuery(
@@ -149,7 +159,6 @@ class PhotoQueryParser:
                 person_name=None,
                 semantic_query=cls._normalize_semantic(semantic_only.group("semantic")),
             )
-
         return None
 
     @staticmethod
@@ -162,10 +171,32 @@ class PhotoQueryParser:
         return cls._LEADING_ARTICLE.sub("", normalized).strip()
 
 
+@dataclass(slots=True)
+class _RequestBudget:
+    maximum: int
+    used: int = 0
+
+    def consume(self) -> bool:
+        if self.used >= self.maximum:
+            return False
+        self.used += 1
+        return True
+
+
+@dataclass(frozen=True, slots=True)
+class _RetrievedCandidates:
+    signal: QuerySignal
+    asset_ids: tuple[str, ...] | None
+
+
 class PhotoQueryService:
-    """Bounded deterministic query executor over typed Immich signals."""
+    """Deterministic read-only query executor with fixed bounded pagination budgets."""
 
     _MAX_RESULT_LIMIT = 100
+    _PAGE_SIZE = 10
+    _PAGE_BUDGET = 3
+    _CANDIDATE_BUDGET = 30
+    _MAX_EXTERNAL_REQUESTS = 7
 
     def __init__(self, provider: IntelligenceProvider) -> None:
         self.provider = provider
@@ -191,237 +222,404 @@ class PhotoQueryService:
                 reason="supported_constraints: person_name, semantic_query",
             )
 
-        person_signal: QuerySignal | None = None
-        person_asset_ids: tuple[str, ...] | None = None
-        semantic_signal: QuerySignal | None = None
-        semantic_asset_ids: tuple[str, ...] | None = None
-
+        budget = _RequestBudget(self._MAX_EXTERNAL_REQUESTS)
+        person_result: _RetrievedCandidates | None = None
+        semantic_result: _RetrievedCandidates | None = None
         if parsed.person_name is not None:
-            person_signal, person_asset_ids = await self._execute_person_signal(parsed.person_name, limit)
+            person_result = await self._execute_person_signal(parsed.person_name, budget)
         if parsed.semantic_query is not None:
-            semantic_signal, semantic_asset_ids = await self._execute_semantic_signal(parsed.semantic_query, limit)
+            semantic_result = await self._execute_semantic_signal(parsed.semantic_query, budget)
 
-        signals = tuple(signal for signal in (person_signal, semantic_signal) if signal is not None)
-        return self._aggregate(parsed, person_signal, person_asset_ids, semantic_signal, semantic_asset_ids, signals)
+        signals = tuple(
+            result.signal for result in (person_result, semantic_result) if result is not None
+        )
+        return self._aggregate(parsed, person_result, semantic_result, signals)
 
-    async def _execute_person_signal(self, person_name: str, limit: int) -> tuple[QuerySignal, tuple[str, ...] | None]:
+    async def _execute_person_signal(
+        self, person_name: str, budget: _RequestBudget
+    ) -> _RetrievedCandidates:
+        if not budget.consume():
+            return self._request_budget_exhausted("person", person_name, request_count=0)
         resolution = await self.provider.search_people(person_name)
         if resolution.status is not SignalStatus.AVAILABLE:
-            return self._from_failure_or_unavailable("person", person_name, resolution, limit), None
+            return self._from_terminal_signal("person", person_name, resolution, request_count=1)
 
         matches = tuple(match for match in resolution.data or () if match.display_name.casefold() == person_name.casefold())
         if not matches:
-            return (
-                QuerySignal(
-                    signal="person",
-                    status=SignalStatus.AVAILABLE,
-                    source=resolution.source,
-                    source_version=resolution.source_version,
-                    requested_value=person_name,
+            return _RetrievedCandidates(
+                self._signal(
+                    "person",
+                    SignalStatus.AVAILABLE,
+                    resolution.source,
+                    resolution.source_version,
+                    person_name,
                     count=0,
                     total_count=0,
-                    limit=limit,
-                    truncated=False,
                     used=True,
+                    pages_examined=0,
+                    examined_candidates=0,
+                    unique_candidates=0,
+                    request_count=1,
+                    stop_reason="end_of_results",
                     error_reason="person_not_found",
                 ),
                 (),
             )
         if len(matches) > 1:
-            return (
-                QuerySignal(
-                    signal="person",
-                    status=SignalStatus.AVAILABLE,
-                    source=resolution.source,
-                    source_version=resolution.source_version,
-                    requested_value=person_name,
+            return _RetrievedCandidates(
+                self._signal(
+                    "person",
+                    SignalStatus.AVAILABLE,
+                    resolution.source,
+                    resolution.source_version,
+                    person_name,
                     count=0,
                     total_count=len(matches),
-                    limit=limit,
-                    truncated=False,
                     used=False,
+                    pages_examined=0,
+                    examined_candidates=0,
+                    unique_candidates=0,
+                    request_count=1,
+                    stop_reason=None,
                     error_reason="ambiguous_person_match",
                 ),
                 None,
             )
 
         person = matches[0]
-        assets = await self.provider.search_assets_by_person(person.person_id, page=1, size=limit)
-        if assets.status is not SignalStatus.AVAILABLE:
-            return self._from_failure_or_unavailable("person", person_name, assets, limit, person.person_id, person.display_name), None
-
-        asset_ids = self._stable_ids(assets.data.asset_ids if assets.data else ())
-        total = assets.data.total if assets.data else 0
-        return (
-            QuerySignal(
-                signal="person",
-                status=SignalStatus.AVAILABLE,
-                source=assets.source,
-                source_version=assets.source_version,
-                requested_value=person_name,
-                count=len(asset_ids),
-                total_count=total,
-                limit=limit,
-                truncated=self._is_truncated(total, asset_ids, assets.data.next_page if assets.data else None),
-                used=True,
-                person_id=person.person_id,
-                person_name=person.display_name,
+        return await self._retrieve_pages(
+            signal="person",
+            requested_value=person_name,
+            budget=budget,
+            fetch_page=lambda page: self.provider.search_assets_by_person(
+                person.person_id, page=page, size=self._PAGE_SIZE
             ),
-            asset_ids,
+            person_id=person.person_id,
+            person_name=person.display_name,
+            initial_request_count=1,
         )
 
-    async def _execute_semantic_signal(self, semantic_query: str, limit: int) -> tuple[QuerySignal, tuple[str, ...] | None]:
-        result = await self.provider.search_text(semantic_query, page=1, size=limit)
-        if result.status is not SignalStatus.AVAILABLE:
-            return self._from_failure_or_unavailable("smart_search", semantic_query, result, limit), None
-
-        asset_ids = self._stable_ids(result.data.asset_ids if result.data else ())
-        total = result.data.total if result.data else 0
-        return (
-            QuerySignal(
-                signal="smart_search",
-                status=SignalStatus.AVAILABLE,
-                source=result.source,
-                source_version=result.source_version,
-                requested_value=semantic_query,
-                count=len(asset_ids),
-                total_count=total,
-                limit=limit,
-                truncated=self._is_truncated(total, asset_ids, result.data.next_page if result.data else None),
-                used=True,
-            ),
-            asset_ids,
+    async def _execute_semantic_signal(
+        self, semantic_query: str, budget: _RequestBudget
+    ) -> _RetrievedCandidates:
+        return await self._retrieve_pages(
+            signal="smart_search",
+            requested_value=semantic_query,
+            budget=budget,
+            fetch_page=lambda page: self.provider.search_text(semantic_query, page=page, size=self._PAGE_SIZE),
         )
 
-    @staticmethod
-    def _from_failure_or_unavailable(
+    async def _retrieve_pages(
+        self,
+        *,
         signal: str,
         requested_value: str,
-        result: IntelligenceSignal[object],
-        limit: int,
+        budget: _RequestBudget,
+        fetch_page,
         person_id: str | None = None,
         person_name: str | None = None,
+        initial_request_count: int = 0,
+    ) -> _RetrievedCandidates:
+        page = 1
+        seen_pages: set[int] = set()
+        raw_ids: list[str] = []
+        pages_examined = 0
+        request_count = initial_request_count
+        total_count: int | None = None
+        source = "immich"
+        source_version = "3.x"
+
+        while True:
+            if page in seen_pages:
+                return self._failed_retrieval(
+                    signal, requested_value, source, source_version, raw_ids, total_count,
+                    pages_examined, request_count, "repeated_next_page", page, person_id, person_name
+                )
+            if pages_examined >= self._PAGE_BUDGET:
+                return self._available_retrieval(
+                    signal, requested_value, source, source_version, raw_ids, total_count,
+                    pages_examined, request_count, "page_budget_exhausted", True, person_id, person_name
+                )
+            if len(raw_ids) >= self._CANDIDATE_BUDGET:
+                return self._available_retrieval(
+                    signal, requested_value, source, source_version, raw_ids, total_count,
+                    pages_examined, request_count, "candidate_budget_exhausted", True, person_id, person_name
+                )
+            if not budget.consume():
+                return self._available_retrieval(
+                    signal, requested_value, source, source_version, raw_ids, total_count,
+                    pages_examined, request_count, "request_budget_exhausted", True, person_id, person_name
+                )
+
+            request_count += 1
+            seen_pages.add(page)
+            result = await fetch_page(page)
+            source = result.source
+            source_version = result.source_version
+            if result.status is not SignalStatus.AVAILABLE:
+                if result.error_reason == "malformed_next_page":
+                    return self._failed_retrieval(
+                        signal, requested_value, source, source_version, raw_ids, total_count,
+                        pages_examined, request_count, "malformed_next_page", page, person_id, person_name,
+                        result.error_reason,
+                    )
+                if pages_examined == 0:
+                    return _RetrievedCandidates(
+                        self._signal(
+                            signal, result.status, source, source_version, requested_value,
+                            count=None, total_count=None, used=False, pages_examined=0,
+                            examined_candidates=0, unique_candidates=0, request_count=request_count,
+                            stop_reason=None, error_reason=result.error_reason,
+                            person_id=person_id, person_name=person_name,
+                        ),
+                        None,
+                    )
+                stop_reason = "page_timeout" if result.error_reason == "timeout" else "page_request_failed"
+                if result.error_reason == "malformed_next_page":
+                    stop_reason = "malformed_next_page"
+                return self._failed_retrieval(
+                    signal, requested_value, source, source_version, raw_ids, total_count,
+                    pages_examined, request_count, stop_reason, page, person_id, person_name, result.error_reason
+                )
+
+            data = result.data
+            if data is None:
+                return self._failed_retrieval(
+                    signal, requested_value, source, source_version, raw_ids, total_count,
+                    pages_examined, request_count, "page_request_failed", page, person_id, person_name, "missing_page_data"
+                )
+
+            page_asset_ids = data.asset_ids
+            next_page = data.next_page
+            total_count = data.total if data.total is not None else total_count
+            if not page_asset_ids and next_page is not None:
+                return self._failed_retrieval(
+                    signal, requested_value, source, source_version, raw_ids, total_count,
+                    pages_examined, request_count, "empty_page_with_continuation", page, person_id, person_name
+                )
+
+            remaining = self._CANDIDATE_BUDGET - len(raw_ids)
+            consumed_ids = page_asset_ids[:remaining]
+            raw_ids.extend(consumed_ids)
+            pages_examined += 1
+            if len(page_asset_ids) > remaining:
+                return self._available_retrieval(
+                    signal, requested_value, source, source_version, raw_ids, total_count,
+                    pages_examined, request_count, "candidate_budget_exhausted", True, person_id, person_name
+                )
+            if next_page is None:
+                return self._available_retrieval(
+                    signal, requested_value, source, source_version, raw_ids, total_count,
+                    pages_examined, request_count, "end_of_results", False, person_id, person_name
+                )
+            if next_page in seen_pages or next_page <= page:
+                return self._failed_retrieval(
+                    signal, requested_value, source, source_version, raw_ids, total_count,
+                    pages_examined, request_count, "repeated_next_page", page, person_id, person_name
+                )
+            if pages_examined >= self._PAGE_BUDGET:
+                return self._available_retrieval(
+                    signal, requested_value, source, source_version, raw_ids, total_count,
+                    pages_examined, request_count, "page_budget_exhausted", True, person_id, person_name
+                )
+            if len(raw_ids) >= self._CANDIDATE_BUDGET:
+                return self._available_retrieval(
+                    signal, requested_value, source, source_version, raw_ids, total_count,
+                    pages_examined, request_count, "candidate_budget_exhausted", True, person_id, person_name
+                )
+            page = next_page
+
+    def _from_terminal_signal(
+        self, signal: str, requested_value: str, result: IntelligenceSignal[object], *, request_count: int
+    ) -> _RetrievedCandidates:
+        return _RetrievedCandidates(
+            self._signal(
+                signal, result.status, result.source, result.source_version, requested_value,
+                count=None, total_count=None, used=False, pages_examined=0,
+                examined_candidates=0, unique_candidates=0, request_count=request_count,
+                stop_reason=None, error_reason=result.error_reason,
+            ),
+            None,
+        )
+
+    def _request_budget_exhausted(self, signal: str, requested_value: str, *, request_count: int) -> _RetrievedCandidates:
+        return _RetrievedCandidates(
+            self._signal(
+                signal, SignalStatus.UNAVAILABLE, "immich", "3.x", requested_value,
+                count=None, total_count=None, used=False, pages_examined=0,
+                examined_candidates=0, unique_candidates=0, request_count=request_count,
+                stop_reason="request_budget_exhausted", truncated=True, error_reason="request_budget_exhausted",
+            ),
+            None,
+        )
+
+    def _available_retrieval(
+        self, signal: str, requested_value: str, source: str, source_version: str,
+        raw_ids: list[str], total_count: int | None, pages_examined: int, request_count: int,
+        stop_reason: str, truncated: bool, person_id: str | None, person_name: str | None,
+    ) -> _RetrievedCandidates:
+        asset_ids = self._stable_ids(raw_ids)
+        return _RetrievedCandidates(
+            self._signal(
+                signal, SignalStatus.AVAILABLE, source, source_version, requested_value,
+                count=len(asset_ids), total_count=total_count, used=True,
+                pages_examined=pages_examined, examined_candidates=len(raw_ids),
+                unique_candidates=len(asset_ids), request_count=request_count,
+                stop_reason=stop_reason, truncated=truncated,
+                person_id=person_id, person_name=person_name,
+            ),
+            asset_ids,
+        )
+
+    def _failed_retrieval(
+        self, signal: str, requested_value: str, source: str, source_version: str,
+        raw_ids: list[str], total_count: int | None, pages_examined: int, request_count: int,
+        stop_reason: str, failed_page: int, person_id: str | None, person_name: str | None,
+        error_reason: str | None = None,
+    ) -> _RetrievedCandidates:
+        asset_ids = self._stable_ids(raw_ids)
+        return _RetrievedCandidates(
+            self._signal(
+                signal, SignalStatus.FAILED, source, source_version, requested_value,
+                count=len(asset_ids), total_count=total_count, used=False,
+                pages_examined=pages_examined, examined_candidates=len(raw_ids),
+                unique_candidates=len(asset_ids), request_count=request_count,
+                stop_reason=stop_reason, failed_page=failed_page,
+                error_reason=error_reason or stop_reason, person_id=person_id, person_name=person_name,
+            ),
+            asset_ids,
+        )
+
+    def _signal(
+        self, signal: str, status: SignalStatus, source: str, source_version: str, requested_value: str,
+        *, count: int | None, total_count: int | None, used: bool, pages_examined: int,
+        examined_candidates: int, unique_candidates: int, request_count: int,
+        stop_reason: str | None, truncated: bool = False, failed_page: int | None = None,
+        error_reason: str | None = None, person_id: str | None = None, person_name: str | None = None,
     ) -> QuerySignal:
         return QuerySignal(
-            signal=signal,
-            status=result.status,
-            source=result.source,
-            source_version=result.source_version,
-            requested_value=requested_value,
-            count=None,
-            total_count=None,
-            limit=limit,
-            truncated=False,
-            used=False,
-            error_reason=result.error_reason,
-            person_id=person_id,
-            person_name=person_name,
+            signal=signal, status=status, source=source, source_version=source_version,
+            requested_value=requested_value, count=count, total_count=total_count,
+            limit=self._PAGE_SIZE, truncated=truncated, used=used,
+            pages_examined=pages_examined, page_budget=self._PAGE_BUDGET,
+            examined_candidates=examined_candidates, candidate_budget=self._CANDIDATE_BUDGET,
+            unique_candidates=unique_candidates, request_count=request_count,
+            stop_reason=stop_reason, failed_page=failed_page, error_reason=error_reason,
+            person_id=person_id, person_name=person_name,
         )
 
     def _aggregate(
         self,
         parsed: ParsedPhotoQuery,
-        person_signal: QuerySignal | None,
-        person_asset_ids: tuple[str, ...] | None,
-        semantic_signal: QuerySignal | None,
-        semantic_asset_ids: tuple[str, ...] | None,
+        person_result: _RetrievedCandidates | None,
+        semantic_result: _RetrievedCandidates | None,
         signals: tuple[QuerySignal, ...],
     ) -> PhotoQueryExecution:
-        available_person = person_signal is not None and person_asset_ids is not None
-        available_semantic = semantic_signal is not None and semantic_asset_ids is not None
+        person_signal = person_result.signal if person_result else None
+        semantic_signal = semantic_result.signal if semantic_result else None
+        person_ids = person_result.asset_ids if person_result else None
+        semantic_ids = semantic_result.asset_ids if semantic_result else None
+        person_complete = (
+            person_signal is not None
+            and person_signal.status is SignalStatus.AVAILABLE
+            and person_signal.used
+            and person_ids is not None
+        )
+        semantic_complete = (
+            semantic_signal is not None
+            and semantic_signal.status is SignalStatus.AVAILABLE
+            and semantic_signal.used
+            and semantic_ids is not None
+        )
+        person_failed = person_signal is not None and person_signal.status is SignalStatus.FAILED
+        semantic_failed = semantic_signal is not None and semantic_signal.status is SignalStatus.FAILED
 
-        if available_person and available_semantic:
-            asset_ids = tuple(sorted(set(person_asset_ids).intersection(semantic_asset_ids)))
-            combination = "intersection"
-            status = PhotoQueryStatus.COMPLETED
-        elif available_person:
-            asset_ids = person_asset_ids
-            combination = "person_only"
-            status = self._fallback_status(signals)
-        elif available_semantic:
-            asset_ids = semantic_asset_ids
-            combination = "semantic_only"
-            status = self._fallback_status(signals)
-        else:
-            return PhotoQueryExecution(
-                status=self._no_signal_status(signals),
-                query=parsed.original_query,
-                normalized_query=parsed.normalized_query,
-                parsed_query=parsed,
-                results=(),
-                combination=None,
-                explanation=self._no_signal_explanation(signals),
-                signals=signals,
-                reason="No requested constraint could be evaluated.",
+        if person_complete and semantic_complete:
+            asset_ids = tuple(sorted(set(person_ids or ()).intersection(semantic_ids or ())))
+            return self._execution(
+                PhotoQueryStatus.COMPLETED, parsed, asset_ids, "intersection", signals,
+                self._intersection_explanation(asset_ids, person_signal, semantic_signal),
             )
 
-        evidence = tuple(
-            signal
-            for signal, is_available in ((person_signal, available_person), (semantic_signal, available_semantic))
-            if signal is not None and is_available
+        if person_complete and semantic_result is None:
+            return self._execution(
+                PhotoQueryStatus.COMPLETED, parsed, person_ids or (), "person_only", signals,
+                self._fallback_explanation(person_signal, None),
+            )
+        if semantic_complete and person_result is None:
+            return self._execution(
+                PhotoQueryStatus.COMPLETED, parsed, semantic_ids or (), "semantic_only", signals,
+                self._fallback_explanation(semantic_signal, None),
+            )
+
+        available_result = person_result if person_complete else semantic_result if semantic_complete else None
+        if available_result is not None:
+            available_signal = available_result.signal
+            incomplete_signal = semantic_signal if person_complete else person_signal
+            combination = "person_only" if person_complete else "semantic_only"
+            return self._execution(
+                PhotoQueryStatus.PARTIAL, parsed, available_result.asset_ids or (), combination, signals,
+                self._fallback_explanation(available_signal, incomplete_signal),
+                reason="One requested constraint was not fully available for deterministic intersection.",
+            )
+
+        status = PhotoQueryStatus.FAILED if person_failed or semantic_failed else PhotoQueryStatus.UNAVAILABLE
+        return self._execution(
+            status, parsed, (), None, signals, self._no_signal_explanation(signals),
+            reason="No requested constraint could be fully evaluated.",
         )
+
+    def _execution(
+        self, status: PhotoQueryStatus, parsed: ParsedPhotoQuery, asset_ids: tuple[str, ...],
+        combination: str | None, signals: tuple[QuerySignal, ...], explanation: str,
+        reason: str | None = None,
+    ) -> PhotoQueryExecution:
+        evidence = tuple(signal for signal in signals if signal.status is SignalStatus.AVAILABLE)
         results = tuple(QueryAssetResult(asset_id=asset_id, signals=evidence) for asset_id in asset_ids)
         return PhotoQueryExecution(
-            status=status,
-            query=parsed.original_query,
-            normalized_query=parsed.normalized_query,
-            parsed_query=parsed,
-            results=results,
-            combination=combination,
-            explanation=self._explanation(results, person_signal, available_person, semantic_signal, available_semantic),
-            signals=signals,
+            status=status, query=parsed.original_query, normalized_query=parsed.normalized_query,
+            parsed_query=parsed, results=results, combination=combination,
+            explanation=explanation, signals=signals, reason=reason,
         )
 
     @staticmethod
-    def _stable_ids(asset_ids: tuple[str, ...]) -> tuple[str, ...]:
+    def _stable_ids(asset_ids: list[str] | tuple[str, ...]) -> tuple[str, ...]:
         return tuple(sorted(set(asset_ids)))
 
     @staticmethod
-    def _is_truncated(total: int | None, asset_ids: tuple[str, ...], next_page: int | None) -> bool:
-        return next_page is not None or (total is not None and total > len(asset_ids))
+    def _intersection_explanation(
+        asset_ids: tuple[str, ...], person_signal: QuerySignal, semantic_signal: QuerySignal
+    ) -> str:
+        truncation = (
+            " No overlap was found only among examined bounded candidates; this does not prove that no photo exists."
+            if not asset_ids and (person_signal.truncated or semantic_signal.truncated)
+            else ""
+        )
+        return (
+            f"Found {len(asset_ids)} assets after intersecting {person_signal.unique_candidates} assets matching person "
+            f"'{person_signal.person_name or person_signal.requested_value}' and {semantic_signal.unique_candidates} assets "
+            f"matching Smart Search query '{semantic_signal.requested_value}'.{truncation}"
+        )
 
     @staticmethod
-    def _fallback_status(signals: tuple[QuerySignal, ...]) -> PhotoQueryStatus:
-        return PhotoQueryStatus.PARTIAL if any(not signal.used for signal in signals) else PhotoQueryStatus.COMPLETED
-
-    @staticmethod
-    def _no_signal_status(signals: tuple[QuerySignal, ...]) -> PhotoQueryStatus:
-        if any(signal.status is SignalStatus.FAILED for signal in signals):
-            return PhotoQueryStatus.FAILED
-        return PhotoQueryStatus.UNAVAILABLE
+    def _fallback_explanation(available_signal: QuerySignal, incomplete_signal: QuerySignal | None) -> str:
+        if available_signal.signal == "person":
+            found = (
+                f"Found {available_signal.unique_candidates} assets matching person "
+                f"'{available_signal.person_name or available_signal.requested_value}'."
+            )
+        else:
+            found = f"Found {available_signal.unique_candidates} assets matching Smart Search query '{available_signal.requested_value}'."
+        if incomplete_signal is None:
+            return found
+        label = "Smart Search" if incomplete_signal.signal == "smart_search" else "person"
+        reason = incomplete_signal.stop_reason or incomplete_signal.error_reason or incomplete_signal.status.value
+        qualifier = "was not evaluated" if incomplete_signal.pages_examined == 0 else "was not fully evaluated"
+        return f"{found} The {label} constraint {qualifier} because {reason}."
 
     @staticmethod
     def _no_signal_explanation(signals: tuple[QuerySignal, ...]) -> str:
         descriptions = ", ".join(
-            f"{signal.signal}: {signal.error_reason or signal.status.value}" for signal in signals
+            f"{signal.signal}: {signal.stop_reason or signal.error_reason or signal.status.value}" for signal in signals
         )
-        return f"No requested constraint could be evaluated ({descriptions})."
-
-    @staticmethod
-    def _explanation(
-        results: tuple[QueryAssetResult, ...],
-        person_signal: QuerySignal | None,
-        available_person: bool,
-        semantic_signal: QuerySignal | None,
-        available_semantic: bool,
-    ) -> str:
-        count = len(results)
-        if available_person and available_semantic:
-            return (
-                f"Found {count} assets after intersecting {person_signal.count} assets matching person "
-                f"'{person_signal.person_name or person_signal.requested_value}' and {semantic_signal.count} assets "
-                f"matching Smart Search query '{semantic_signal.requested_value}'."
-            )
-        if available_person:
-            if semantic_signal is None:
-                return f"Found {count} assets matching person '{person_signal.person_name or person_signal.requested_value}'."
-            return (
-                f"Found {count} assets matching person '{person_signal.person_name or person_signal.requested_value}'. "
-                f"The Smart Search constraint was not evaluated because {semantic_signal.error_reason or semantic_signal.status.value}."
-            )
-        if person_signal is None:
-            return f"Found {count} assets matching Smart Search query '{semantic_signal.requested_value}'."
-        return (
-            f"Found {count} assets matching Smart Search query '{semantic_signal.requested_value}'. "
-            f"The person constraint was not evaluated because {person_signal.error_reason or person_signal.status.value}."
-        )
+        return f"No requested constraint could be fully evaluated ({descriptions})."

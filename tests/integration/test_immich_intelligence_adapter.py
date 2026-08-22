@@ -119,8 +119,14 @@ class _IntelligenceFixtureHandler(BaseHTTPRequestHandler):
         self.server.post_payloads.append((path, payload))
         if path == "/api/search/metadata":
             person_ids = payload.get("personIds")
+            page = payload.get("page", 1)
+            status = self.server.page_status_overrides.get((path, page))
+            if status is not None:
+                self._send_json({"message": f"fixture page status {status}"}, status=status)
+                return
             if person_ids == ["person-1"]:
-                self._send_json(self._asset_search_response(["asset-a", "asset-b", "asset-b"], total=5, next_page=2))
+                asset_ids, total, next_page = self.server.person_search_pages.get(page, ([], 0, None))
+                self._send_json(self._asset_search_response(asset_ids, total=total, next_page=next_page))
                 return
             self._send_json(self._asset_search_response([], total=0, next_page=None))
             return
@@ -135,8 +141,14 @@ class _IntelligenceFixtureHandler(BaseHTTPRequestHandler):
             self._send_json({"message": "missing query"}, status=400)
             return
         query = payload.get("query")
-        if query == "red Subaru":
-            self._send_json(self._asset_search_response(["asset-b", "asset-c", "asset-c"], total=3, next_page=None))
+        page = payload.get("page", 1)
+        status = self.server.page_status_overrides.get((path, page))
+        if status is not None:
+            self._send_json({"message": f"fixture page status {status}"}, status=status)
+            return
+        if query in self.server.smart_search_pages:
+            asset_ids, total, next_page = self.server.smart_search_pages[query].get(page, ([], 0, None))
+            self._send_json(self._asset_search_response(asset_ids, total=total, next_page=next_page))
             return
         if query == "empty":
             self._send_json(self._asset_search_response([], total=0, next_page=None))
@@ -208,7 +220,15 @@ class IntelligenceFixtureServer(ThreadingHTTPServer):
             }
         ]
         self.empty_duplicates = False
+        self.person_search_pages: dict[int, tuple[list[str], int, int | None]] = {
+            1: (["asset-a", "asset-b", "asset-b"], 5, 2),
+            2: ([], 5, None),
+        }
+        self.smart_search_pages: dict[str, dict[int, tuple[list[str], int, int | None]]] = {
+            "red Subaru": {1: (["asset-b", "asset-c", "asset-c"], 3, None)}
+        }
         self.status_overrides: dict[tuple[str, str], int] = {}
+        self.page_status_overrides: dict[tuple[str, int], int] = {}
         self.malformed_paths: set[tuple[str, str]] = set()
         self.oversized_paths: set[tuple[str, str]] = set()
         self.streamed_oversized_paths: set[tuple[str, str]] = set()
@@ -598,42 +618,123 @@ async def test_query_api_requires_auth_and_returns_typed_real_http_result(
     assert unsupported.json()["status"] == "unsupported_query"
     payload = valid.json()
     assert payload["status"] == "completed"
-    assert payload["results"] == [
-        {
-            "asset_id": "asset-b",
-            "signals": [
-                {
-                    "signal": "person",
-                    "status": "available",
-                    "source": "immich",
-                    "source_version": "3.x",
-                    "requested_value": "Andrii",
-                    "count": 2,
-                    "total_count": 5,
-                    "limit": 3,
-                    "truncated": True,
-                    "used": True,
-                    "error_reason": None,
-                    "person_id": "person-1",
-                    "person_name": "Andrii",
-                },
-                {
-                    "signal": "smart_search",
-                    "status": "available",
-                    "source": "immich",
-                    "source_version": "3.x",
-                    "requested_value": "red Subaru",
-                    "count": 2,
-                    "total_count": 3,
-                    "limit": 3,
-                    "truncated": True,
-                    "used": True,
-                    "error_reason": None,
-                    "person_id": None,
-                    "person_name": None,
-                },
-            ],
-        }
-    ]
+    assert [item["asset_id"] for item in payload["results"]] == ["asset-b"]
+    evidence = payload["results"][0]["signals"]
+    assert [signal["signal"] for signal in evidence] == ["person", "smart_search"]
+    assert evidence[0]["person_id"] == "person-1"
+    assert evidence[0]["limit"] == 10
+    assert evidence[0]["pages_examined"] == 2
+    assert evidence[0]["stop_reason"] == "end_of_results"
+    assert evidence[1]["limit"] == 10
+    assert evidence[1]["pages_examined"] == 1
+    assert evidence[1]["examined_candidates"] == 3
+    assert evidence[1]["candidate_budget"] == 30
+    assert evidence[1]["request_count"] == 1
+    assert evidence[1]["failed_page"] is None
     assert health.status_code == 200
+    assert all("/original" not in path and "/thumbnail" not in path for _, path, _ in intelligence_server.requests)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_bounded_multi_page_query_uses_at_most_seven_real_http_requests_and_finds_page_three_overlap(
+    intelligence_server: IntelligenceFixtureServer,
+) -> None:
+    intelligence_server.person_search_pages = {
+        1: (["person-1"], 30, 2),
+        2: (["person-2"], 30, 3),
+        3: (["shared"], 30, 4),
+    }
+    intelligence_server.smart_search_pages["red car"] = {
+        1: (["smart-1"], 30, 2),
+        2: (["smart-2"], 30, 3),
+        3: (["shared"], 30, 4),
+    }
+
+    result = await make_query_service(intelligence_server).query_photos("find Andrii near red car")
+
+    assert result["status"] == "completed"
+    assert result["explanation"]["combination"] == "intersection"
+    assert [asset["asset_id"] for asset in result["results"]] == ["shared"]
+    person, smart = result["signals"]
+    assert person["pages_examined"] == 3
+    assert smart["pages_examined"] == 3
+    assert person["stop_reason"] == "page_budget_exhausted"
+    assert smart["stop_reason"] == "page_budget_exhausted"
+    assert person["examined_candidates"] == 3
+    assert smart["examined_candidates"] == 3
+
+    metadata_pages = [
+        payload["page"]
+        for path, payload in intelligence_server.post_payloads
+        if path == "/api/search/metadata"
+    ]
+    smart_pages = [
+        payload["page"]
+        for path, payload in intelligence_server.post_payloads
+        if path == "/api/search/smart" and payload.get("query") == "red car"
+    ]
+    assert metadata_pages == [1, 2, 3]
+    assert smart_pages == [1, 2, 3]
+    external_requests = [
+        (method, path)
+        for method, path, _ in intelligence_server.requests
+        if path in {"/api/search/person", "/api/search/metadata", "/api/search/smart"}
+    ]
+    assert len(external_requests) == 7
+    assert all("/original" not in path and "/thumbnail" not in path for _, path, _ in intelligence_server.requests)
+    assert all(method == "GET" or path in {"/api/search/metadata", "/api/search/smart"} for method, path, _ in intelligence_server.requests)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_real_http_repeated_next_page_and_page_two_failure_fail_closed_without_hidden_fanout(
+    intelligence_server: IntelligenceFixtureServer,
+) -> None:
+    intelligence_server.smart_search_pages["loop car"] = {1: (["asset-a"], 2, 1)}
+    looped = await make_query_service(intelligence_server).query_photos("search loop car")
+
+    assert looped["status"] == "failed"
+    assert looped["signals"][0]["stop_reason"] == "repeated_next_page"
+    assert looped["signals"][0]["failed_page"] == 1
+    loop_pages = [
+        payload["page"]
+        for path, payload in intelligence_server.post_payloads
+        if path == "/api/search/smart" and payload.get("query") == "loop car"
+    ]
+    assert loop_pages == [1]
+
+    intelligence_server.requests.clear()
+    intelligence_server.post_payloads.clear()
+    intelligence_server.person_search_pages = {1: (["asset-a"], 2, 2)}
+    intelligence_server.smart_search_pages["failure car"] = {1: (["asset-a"], 1, None)}
+    intelligence_server.page_status_overrides[("/api/search/metadata", 2)] = 503
+    partial = await make_query_service(intelligence_server).query_photos("find Andrii near failure car")
+
+    assert partial["status"] == "partial"
+    assert partial["explanation"]["combination"] == "semantic_only"
+    person, smart = partial["signals"]
+    assert person["status"] == "failed"
+    assert person["stop_reason"] == "page_request_failed"
+    assert person["failed_page"] == 2
+    assert smart["status"] == "available"
+    assert [asset["asset_id"] for asset in partial["results"]] == ["asset-a"]
+    assert len(intelligence_server.post_payloads) == 3
+    assert all("/original" not in path and "/thumbnail" not in path for _, path, _ in intelligence_server.requests)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_real_http_malformed_next_page_is_typed_query_failure(intelligence_server: IntelligenceFixtureServer) -> None:
+    intelligence_server.smart_search_pages["malformed car"] = {1: (["asset-a"], 1, "not-a-page")}  # type: ignore[dict-item]
+
+    result = await make_query_service(intelligence_server).query_photos("search malformed car")
+
+    assert result["status"] == "failed"
+    signal = result["signals"][0]
+    assert signal["status"] == "failed"
+    assert signal["stop_reason"] == "malformed_next_page"
+    assert signal["failed_page"] == 1
+    assert signal["error_reason"] == "malformed_next_page"
+    assert result["results"] == []
     assert all("/original" not in path and "/thumbnail" not in path for _, path, _ in intelligence_server.requests)
