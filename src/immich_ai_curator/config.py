@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -134,6 +135,37 @@ class AppSettings(BaseSettings):
 Settings = AppSettings
 
 
+_ENV_PLACEHOLDER = re.compile(r"^\$\{(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?::(?P<default>[^}]*))?\}$")
+
+
+def _resolve_env_placeholder(value: object) -> object:
+    """Resolve one complete `${NAME:default}` value without overriding literal YAML."""
+    if not isinstance(value, str):
+        return value
+    match = _ENV_PLACEHOLDER.fullmatch(value)
+    if match is None:
+        return value
+    default = match.group("default")
+    return os.getenv(match.group("name"), default if default is not None else value)
+
+
+def _resolve_immich_yaml_placeholders(data: object) -> object:
+    """Apply runtime interpolation only to documented Immich YAML placeholder values."""
+    if not isinstance(data, dict) or not isinstance(data.get("immich"), dict):
+        return data
+    composed = dict(data)
+    immich = dict(data["immich"])
+    for field in ("api_base_url", "api_key"):
+        if field in immich:
+            immich[field] = _resolve_env_placeholder(immich[field])
+    composed["immich"] = immich
+    return composed
+
+
+def _has_unresolved_env_placeholder(value: object) -> bool:
+    return isinstance(value, str) and _ENV_PLACEHOLDER.fullmatch(value) is not None
+
+
 def load_config(path: str | None = None) -> AppSettings:
     config_path = Path(path or "config/config.yaml")
     try:
@@ -143,13 +175,17 @@ def load_config(path: str | None = None) -> AppSettings:
         with config_path.open("r", encoding="utf-8") as handle:
             data = yaml.safe_load(handle) or {}
 
-        return AppSettings(**data)
+        return AppSettings(**_resolve_immich_yaml_placeholders(data))
     except ValidationError as exc:
         raise ValueError(f"Invalid configuration: {exc}") from exc
 
 
 def validate_startup_config(settings: AppSettings | None = None) -> AppSettings:
     resolved = settings or load_config()
+    if _has_unresolved_env_placeholder(resolved.immich.api_base_url) or _has_unresolved_env_placeholder(
+        resolved.immich.api_key
+    ):
+        raise ValueError("invalid_immich_configuration: unresolved_environment_placeholder")
     if not resolved.immich.api_key or resolved.immich.api_key == "change-me":
         raise ValueError("IMMICH_API_KEY must be set to a non-default value")
     if not resolved.immich.api_base_url:
