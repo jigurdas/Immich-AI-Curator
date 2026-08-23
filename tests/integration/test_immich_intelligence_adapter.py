@@ -797,3 +797,45 @@ async def test_real_http_composed_malformed_next_page_is_typed_query_failure(
     assert signal["error_reason"] == "malformed_next_page"
     assert result["results"] == []
     assert all("/original" not in path and "/thumbnail" not in path for _, path, _ in intelligence_server.requests)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_disabled_tool_action_executor_never_mutates_real_tcp_fixture(
+    intelligence_server: IntelligenceFixtureServer,
+) -> None:
+    from immich_ai_curator.services.curator_tools import (
+        AlbumSuggestionInput,
+        CuratorToolService,
+        SuggestionEvidence,
+    )
+
+    tools = CuratorToolService(make_provider(intelligence_server))
+    suggestion = tools.suggest_album(
+        AlbumSuggestionInput(
+            title="Proposal only",
+            asset_ids=("asset-a",),
+            evidence=(
+                SuggestionEvidence(
+                    kind="fixture_signal",
+                    source="immich",
+                    source_version="3.x",
+                    reference="fixture-only",
+                    summary="Non-mutating test evidence.",
+                ),
+            ),
+            explanation="A proposal is not an executed action.",
+            uncertainty="No event inference is implemented.",
+        )
+    ).data
+    proposal = tools.propose_create_album(suggestion)
+
+    unconfirmed = await tools.execute_mutation(proposal, confirmed=False)
+    confirmed = await tools.execute_mutation(proposal, confirmed=True)
+
+    assert unconfirmed.executed is False
+    assert unconfirmed.error_reason == "explicit_confirmation_required"
+    assert confirmed.executed is False
+    assert confirmed.error_reason == "mutation_executor_disabled"
+    assert intelligence_server.requests == []
+    assert intelligence_server.post_payloads == []

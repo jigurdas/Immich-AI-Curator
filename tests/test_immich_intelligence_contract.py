@@ -8,7 +8,11 @@ from pydantic import ValidationError
 from immich_ai_curator.adapters.immich.intelligence_v3 import ImmichV3IntelligenceAdapter
 from immich_ai_curator.config import ImmichConfig
 from immich_ai_curator.services.analysis import AnalysisService
-from immich_ai_curator.services.intelligence import IntelligenceSignal, SignalStatus
+from immich_ai_curator.services.intelligence import (
+    IntelligenceCapability,
+    IntelligenceSignal,
+    SignalStatus,
+)
 from immich_ai_curator.services.storage import InMemoryStorageProvider
 
 
@@ -63,6 +67,20 @@ def test_signal_states_distinguish_empty_available_from_unavailable_and_failed()
 
 
 @pytest.mark.asyncio
+async def test_adapter_declares_closed_read_capabilities_without_transport() -> None:
+    adapter = ImmichV3IntelligenceAdapter("https://immich.example/api", "test-key")
+
+    capabilities = await adapter.get_capabilities()
+
+    assert capabilities.source == "immich"
+    assert capabilities.source_version == "3.x"
+    assert capabilities.supports(IntelligenceCapability.CONVERSATIONAL_QUERY)
+    assert capabilities.supports(IntelligenceCapability.PERSON_CONSTRAINED_SMART_SEARCH)
+    assert capabilities.supports(IntelligenceCapability.ALBUM_LIST)
+    assert "create_album" not in {capability.value for capability in capabilities.supported}
+
+
+@pytest.mark.asyncio
 async def test_adapter_rejects_invalid_search_input_before_transport() -> None:
     adapter = ImmichV3IntelligenceAdapter("https://immich.example/api", "test-key")
 
@@ -92,3 +110,4 @@ def test_analysis_service_keeps_intelligence_provider_lazy_and_injected() -> Non
     service = AnalysisService(settings=settings, storage=InMemoryStorageProvider(), intelligence_provider=sentinel)
 
     assert service.get_immich_intelligence_provider() is sentinel
+    assert service.get_curator_tool_service().provider is sentinel

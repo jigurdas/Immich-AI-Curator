@@ -18,6 +18,8 @@ from immich_ai_curator.services.intelligence import (
     ImmichPersonMatch,
     ImmichSmartSearchPage,
     ImmichStackContext,
+    IntelligenceCapabilities,
+    IntelligenceCapability,
     IntelligenceProvider,
     IntelligenceSignal,
 )
@@ -64,6 +66,24 @@ class ImmichV3IntelligenceAdapter(IntelligenceProvider):
     @property
     def _headers(self) -> dict[str, str]:
         return {"x-api-key": self.api_key}
+
+    async def get_capabilities(self) -> IntelligenceCapabilities:
+        return IntelligenceCapabilities(
+            source="immich",
+            source_version="3.x",
+            supported=frozenset(
+                {
+                    IntelligenceCapability.CONVERSATIONAL_QUERY,
+                    IntelligenceCapability.PERSON_SEARCH,
+                    IntelligenceCapability.PERSON_CONSTRAINED_SMART_SEARCH,
+                    IntelligenceCapability.ALBUM_LIST,
+                    IntelligenceCapability.PEOPLE_LIST,
+                    IntelligenceCapability.ASSET_CONTEXT,
+                    IntelligenceCapability.STACK_LIST,
+                    IntelligenceCapability.DUPLICATE_GROUP_LIST,
+                }
+            ),
+        )
 
     async def get_duplicate_groups(self) -> IntelligenceSignal[tuple[ImmichDuplicateGroup, ...]]:
         payload, failure = await self._request_json("GET", "/duplicates")
