@@ -117,6 +117,29 @@ class _IntelligenceFixtureHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("content-length", "0"))
         payload = json.loads(self.rfile.read(length) or b"{}")
         self.server.post_payloads.append((path, payload))
+        if path == "/api/albums":
+            album_name = payload.get("albumName")
+            asset_ids = payload.get("assetIds")
+            description = payload.get("description")
+            if not isinstance(album_name, str) or not album_name or not isinstance(asset_ids, list):
+                self._send_json({"message": "invalid create album body"}, status=400)
+                return
+            if description is not None and not isinstance(description, str):
+                self._send_json({"message": "invalid description"}, status=400)
+                return
+            self.server.album_create_count += 1
+            self._send_json(
+                {
+                    "id": f"album-created-{self.server.album_create_count}",
+                    "albumName": album_name,
+                    "assetCount": len(asset_ids),
+                    "createdAt": "2026-08-23T00:00:00.000Z",
+                    "description": description or "",
+                    "shared": False,
+                },
+                status=201,
+            )
+            return
         if path == "/api/search/metadata":
             person_ids = payload.get("personIds")
             page = payload.get("page", 1)
@@ -248,6 +271,7 @@ class IntelligenceFixtureServer(ThreadingHTTPServer):
         self.oversized_padding_length = 4096
         self.requests: list[tuple[str, str, dict[str, list[str]]]] = []
         self.post_payloads: list[tuple[str, dict[str, object]]] = []
+        self.album_create_count = 0
         self.thread = threading.Thread(target=self.serve_forever, daemon=True)
 
     @property
@@ -839,3 +863,145 @@ async def test_disabled_tool_action_executor_never_mutates_real_tcp_fixture(
     assert confirmed.error_reason == "mutation_executor_disabled"
     assert intelligence_server.requests == []
     assert intelligence_server.post_payloads == []
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_mutation_adapter_create_album_uses_only_documented_typed_body(
+    intelligence_server: IntelligenceFixtureServer,
+) -> None:
+    from immich_ai_curator.adapters.immich.mutation_v3 import ImmichV3MutationAdapter
+    from immich_ai_curator.services.mutations import CreateAlbumInput, MutationCapability
+
+    adapter = ImmichV3MutationAdapter(intelligence_server.base_url, intelligence_server.api_key)
+    capabilities = await adapter.get_mutation_capabilities()
+    result = await adapter.create_album(CreateAlbumInput("Kyiv 2023", ("asset-a", "asset-b"), "Proposal"))
+
+    assert capabilities.supports(MutationCapability.ALBUM_CREATE)
+    assert result.succeeded is True
+    assert result.data.album_id == "album-created-1"
+    assert intelligence_server.requests == [("POST", "/api/albums", {})]
+    assert intelligence_server.post_payloads == [
+        ("/api/albums", {"albumName": "Kyiv 2023", "assetIds": ["asset-a", "asset-b"], "description": "Proposal"})
+    ]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [(400, "invalid_request"), (401, "authentication_failed"), (403, "permission_denied"), (404, "upstream_not_found"), (500, "server_error")],
+)
+async def test_mutation_adapter_maps_http_failure_to_typed_result(
+    intelligence_server: IntelligenceFixtureServer, status: int, expected: str
+) -> None:
+    from immich_ai_curator.adapters.immich.mutation_v3 import ImmichV3MutationAdapter
+    from immich_ai_curator.services.mutations import CreateAlbumInput
+
+    intelligence_server.status_overrides[("POST", "/api/albums")] = status
+    result = await ImmichV3MutationAdapter(
+        intelligence_server.base_url, intelligence_server.api_key
+    ).create_album(CreateAlbumInput("Kyiv 2023", ("asset-a",)))
+
+    assert result.succeeded is False
+    assert result.error_reason == expected
+    assert intelligence_server.album_create_count == 0
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_durable_confirmed_create_album_calls_real_tcp_fixture_once_and_repeated_confirmation_is_idempotent(
+    intelligence_server: IntelligenceFixtureServer,
+) -> None:
+    from immich_ai_curator.adapters.immich.mutation_v3 import ImmichV3MutationAdapter
+    from immich_ai_curator.services.curator_tools import CreateAlbumActionParameters, SuggestionEvidence
+    from immich_ai_curator.services.durable_actions import DurableActionService
+    from immich_ai_curator.services.storage import InMemoryStorageProvider
+
+    service = DurableActionService(
+        InMemoryStorageProvider(),
+        ImmichV3MutationAdapter(intelligence_server.base_url, intelligence_server.api_key),
+    )
+    proposal = await service.create_album_proposal(
+        CreateAlbumActionParameters("Kyiv 2023", ("asset-a",)),
+        evidence=(
+            SuggestionEvidence(
+                kind="fixture_signal",
+                source="immich",
+                source_version="3.x",
+                reference="fixture-reference",
+                summary="Bounded test evidence.",
+            ),
+        ),
+        explanation="A persisted proposal requires confirmation.",
+    )
+
+    assert intelligence_server.requests == []
+    succeeded = await service.confirm_action(proposal.action_id)
+    repeated = await service.confirm_action(proposal.action_id)
+
+    assert succeeded.status.value == "succeeded"
+    assert repeated == succeeded
+    assert intelligence_server.album_create_count == 1
+    assert [request[:2] for request in intelligence_server.requests] == [("POST", "/api/albums")]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_durable_rejection_makes_zero_real_tcp_mutation_calls(
+    intelligence_server: IntelligenceFixtureServer,
+) -> None:
+    from immich_ai_curator.adapters.immich.mutation_v3 import ImmichV3MutationAdapter
+    from immich_ai_curator.services.curator_tools import CreateAlbumActionParameters, SuggestionEvidence
+    from immich_ai_curator.services.durable_actions import DurableActionService
+    from immich_ai_curator.services.storage import InMemoryStorageProvider
+
+    service = DurableActionService(
+        InMemoryStorageProvider(),
+        ImmichV3MutationAdapter(intelligence_server.base_url, intelligence_server.api_key),
+    )
+    proposal = await service.create_album_proposal(
+        CreateAlbumActionParameters("Never Create", ("asset-a",)),
+        evidence=(
+            SuggestionEvidence(
+                kind="fixture_signal",
+                source="immich",
+                source_version="3.x",
+                reference="fixture-reference",
+                summary="Bounded test evidence.",
+            ),
+        ),
+        explanation="A persisted proposal can be rejected.",
+    )
+
+    rejected = service.reject_action(proposal.action_id)
+
+    assert rejected.status.value == "rejected"
+    assert intelligence_server.requests == []
+    assert intelligence_server.post_payloads == []
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_mutation_adapter_maps_malformed_response_and_timeout_without_retry(
+    intelligence_server: IntelligenceFixtureServer,
+) -> None:
+    from immich_ai_curator.adapters.immich.mutation_v3 import ImmichV3MutationAdapter
+    from immich_ai_curator.services.mutations import CreateAlbumInput
+
+    intelligence_server.malformed_paths.add(("POST", "/api/albums"))
+    malformed = await ImmichV3MutationAdapter(
+        intelligence_server.base_url, intelligence_server.api_key
+    ).create_album(CreateAlbumInput("Malformed", ("asset-a",)))
+
+    intelligence_server.malformed_paths.clear()
+    intelligence_server.timeout_paths.add(("POST", "/api/albums"))
+    timed_out = await ImmichV3MutationAdapter(
+        intelligence_server.base_url, intelligence_server.api_key, timeout_seconds=0.01
+    ).create_album(CreateAlbumInput("Timeout", ("asset-a",)))
+
+    assert malformed.succeeded is False
+    assert malformed.error_reason == "malformed_response"
+    assert timed_out.succeeded is False
+    assert timed_out.error_reason == "timeout"
+    assert len([request for request in intelligence_server.requests if request[:2] == ("POST", "/api/albums")]) == 2

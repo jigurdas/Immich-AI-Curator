@@ -42,6 +42,13 @@ class MutationActionType(StrEnum):
 
 class MutationActionStatus(StrEnum):
     PROPOSED = "proposed"
+    AWAITING_CONFIRMATION = "awaiting_confirmation"
+    CONFIRMED = "confirmed"
+    EXECUTING = "executing"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    REJECTED = "rejected"
+    EXPIRED = "expired"
     CONFIRMATION_REQUIRED = "confirmation_required"
     NOT_IMPLEMENTED = "not_implemented"
 

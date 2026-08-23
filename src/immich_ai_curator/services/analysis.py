@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from immich_ai_curator.adapters.immich.exceptions import ImmichError
+from immich_ai_curator.adapters.immich.mutation_v3 import ImmichV3MutationAdapter
 from immich_ai_curator.adapters.sqlalchemy_storage import SQLAlchemyStorageProvider
 from immich_ai_curator.config import load_config
 from immich_ai_curator.plugins.delete_recommendation import DeleteRecommendationPlugin
@@ -14,8 +15,10 @@ from immich_ai_curator.plugins.vlm import VLMPlugin
 from immich_ai_curator.services.asset_provider import AssetProvider
 from immich_ai_curator.services.curator_tools import CuratorToolService
 from immich_ai_curator.services.duplicate_discovery import DuplicateDiscoveryService
+from immich_ai_curator.services.durable_actions import DurableActionService
 from immich_ai_curator.services.immich_intelligence_provider import ImmichIntelligenceProvider
 from immich_ai_curator.services.intelligence import IntelligenceProvider
+from immich_ai_curator.services.mutations import AlbumMutationProvider
 from immich_ai_curator.services.photo_query import PhotoQueryService
 from immich_ai_curator.services.storage import StorageProvider
 from immich_ai_curator.services.vertical_slice import (
@@ -34,6 +37,7 @@ class AnalysisService:
         asset_provider: AssetProvider | None = None,
         storage: StorageProvider | None = None,
         intelligence_provider: IntelligenceProvider | None = None,
+        mutation_provider: AlbumMutationProvider | None = None,
     ) -> None:
         self.settings = settings or load_config()
         self.plugins = {
@@ -46,6 +50,7 @@ class AnalysisService:
         }
         self.asset_provider = asset_provider
         self.intelligence_provider = intelligence_provider
+        self.mutation_provider = mutation_provider
         self.storage = storage or SQLAlchemyStorageProvider()
         self._results_by_asset: dict[str, dict[str, Any]] = {}
 
@@ -66,6 +71,20 @@ class AnalysisService:
     def get_curator_tool_service(self) -> CuratorToolService:
         """Return the closed typed tool boundary; no public arbitrary-tool endpoint exists yet."""
         return CuratorToolService(self.get_immich_intelligence_provider())
+
+    def get_album_mutation_provider(self) -> AlbumMutationProvider:
+        if self.mutation_provider is None:
+            immich = self.settings.immich
+            self.mutation_provider = ImmichV3MutationAdapter(
+                immich.api_base_url,
+                immich.api_key,
+                timeout_seconds=getattr(immich, "intelligence_timeout_seconds", 15.0),
+                max_response_bytes=getattr(immich, "intelligence_max_response_bytes", 1_000_000),
+            )
+        return self.mutation_provider
+
+    def get_durable_action_service(self) -> DurableActionService:
+        return DurableActionService(self.storage, self.get_album_mutation_provider())
 
     async def discover_duplicates(
         self,

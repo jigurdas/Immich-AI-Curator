@@ -77,6 +77,18 @@ class DiscoveryCheckpointRecord(Base):
     timestamp = Column(String, nullable=False)
 
 
+class ActionRecord(Base):
+    __tablename__ = "action_records"
+
+    action_id = Column(String, primary_key=True)
+    action_type = Column(String, nullable=False)
+    status = Column(String, nullable=False, index=True)
+    created_at = Column(String, nullable=False)
+    updated_at = Column(String, nullable=False)
+    provider_version = Column(String, nullable=False)
+    payload = Column(JSON, nullable=False)
+
+
 class SQLAlchemyStorageProvider(StorageProvider):
     def __init__(self, database_url: str = "sqlite:///./semantic_memory.sqlite") -> None:
         self.engine = create_engine(database_url)
@@ -173,3 +185,55 @@ class SQLAlchemyStorageProvider(StorageProvider):
                 }
                 for record in records
             }
+
+    def create_action_record(self, action_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        record_payload = {**payload, "action_id": action_id}
+        with self.session_factory() as session:
+            record = ActionRecord(
+                action_id=action_id,
+                action_type=str(record_payload["action_type"]),
+                status=str(record_payload["status"]),
+                created_at=str(record_payload["created_at"]),
+                updated_at=str(record_payload["updated_at"]),
+                provider_version=str(record_payload["provider_version"]),
+                payload=record_payload,
+            )
+            session.add(record)
+            session.commit()
+        return dict(record_payload)
+
+    def get_action_record(self, action_id: str) -> dict[str, Any] | None:
+        with self.session_factory() as session:
+            record = session.get(ActionRecord, action_id)
+            return dict(record.payload) if record is not None else None
+
+    def transition_action_record(
+        self,
+        action_id: str,
+        *,
+        expected_statuses: tuple[str, ...],
+        new_status: str,
+        updates: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        with self.session_factory() as session:
+            record = session.get(ActionRecord, action_id)
+            if record is None:
+                return None
+            payload = {**record.payload, **updates, "action_id": action_id, "status": new_status}
+            changed = (
+                session.query(ActionRecord)
+                .filter(ActionRecord.action_id == action_id, ActionRecord.status.in_(expected_statuses))
+                .update(
+                    {
+                        ActionRecord.status: new_status,
+                        ActionRecord.updated_at: str(payload["updated_at"]),
+                        ActionRecord.payload: payload,
+                    },
+                    synchronize_session=False,
+                )
+            )
+            if changed != 1:
+                session.rollback()
+                return None
+            session.commit()
+            return dict(payload)

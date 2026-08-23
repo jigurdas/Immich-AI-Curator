@@ -59,21 +59,25 @@ Action             explicit proposed mutation with confirmation requirement
 
 A suggestion requires structured evidence, an explanation and an uncertainty statement. It is not a fact and does not cause a mutation. A `ToolResult` preserves status, typed data, evidence, provenance and typed error reason.
 
-## Mutation safety
+## Mutation safety and the first durable action
 
-Official Immich documentation confirms stable future album operations such as create album, add assets to album and update album information.[1] [2] [3] The current Curator adapter intentionally implements **none** of them. Therefore the current registry does not expose mutation tools.
+Official Immich documentation confirms stable album operations such as create album, add assets to album and update album information.[1] [2] [3] The repository implements exactly **one** mutation workflow: `create_album`. Add-assets, rename, remove, delete, tag, metadata and any other mutation remain unavailable.
 
-`MutationActionProposal` exists only to make a future approval workflow explicit. It contains an action ID, action type, typed parameters, affected-count summary, evidence, explanation, `confirmation_required=true` and status. The service rejects an unconfirmed proposal before an executor is invoked. Even a confirmed proposal reaches only `DisabledMutationExecutor`, which returns `not_implemented` without network access.
+A typed `POST /api/actions/albums` request creates a durable `awaiting_confirmation` action record. It persists structured create-album parameters, bounded evidence, explanation, timestamps, affected asset count, provider/version and typed result/failure fields through the existing storage abstraction. The public lifecycle is `proposed → awaiting_confirmation → confirmed → executing → succeeded|failed`, with `awaiting_confirmation → rejected`; `expired` is reserved but no automatic expiry process is implemented. Only a persisted `confirmed` record may claim the `executing` state and reach the versioned `ImmichV3MutationAdapter`.
 
-> Confirmation is necessary but not currently sufficient for mutation. A separately reviewed, versioned and officially-contract-audited mutation adapter is required before execution can exist.
+`POST /api/actions/{action_id}/confirm` never accepts an arbitrary body or a client-side `confirmed=true` shortcut. The service performs parameter validation and capability verification, then makes a conditional durable `confirmed → executing` transition before calling Immich. It never exposes URL, method, headers, credentials or raw request bodies to a caller. Unconfirmed/rejected/failed/succeeded actions never enter the adapter.
+
+The mutation adapter implements only documented `POST /albums` with `albumName`, initial `assetIds`, and optional `description`. It declares `album.create` only because this method exists. When capability is unavailable, the action becomes a typed `failed` action with `unsupported_capability` and no network call.
+
+> Curator guarantees at-most-one locally claimed mutation attempt per action ID through a storage-backed conditional state transition. Immich does not document an idempotency key for `POST /albums`; therefore Curator does not claim exactly-once upstream creation across a process crash after request send but before result persistence. Such an action remains `executing` and is never retried automatically.
 
 ## Security boundary
 
-All external access remains behind the versioned adapter. The tool layer has no HTTP client, no dynamic route construction, no raw credential handling and no database connector. It adds no public `/api/tools` endpoint; existing protected API authentication remains unchanged. A future API/UI integration must keep the closed registry and confirmation policy rather than exposing a generic invocation endpoint.
+All external access remains behind a versioned adapter. The tool layer has no HTTP client, no dynamic route construction, no raw credential handling and no database connector. The narrow action API has only proposal, inspect, confirm and reject routes, all protected by the existing `X-API-Key` dependency. It adds no public `/api/tools` endpoint; a future API/UI integration must keep the closed registry and confirmation policy rather than exposing a generic invocation endpoint.
 
 ## Known limits
 
-Capabilities are declared by the adapter version, not dynamically inferred from private server internals. Runtime permission/capability failures remain typed provider results. The layer does not implement an LLM planner, event detection, automatic grouping, automatic album creation, persistent action approvals, album mutation execution, cloud AI or custom media analysis.
+Capabilities are declared by the adapter version, not dynamically inferred from private server internals. Runtime permission/capability failures remain typed results. The layer does not implement an LLM planner, event detection, automatic grouping, automatic organization, background jobs, persistent user identity/approval audit, automatic expiry, add-assets/rename/delete/tag/metadata mutations, cloud AI or custom media analysis.
 
 ## References
 
