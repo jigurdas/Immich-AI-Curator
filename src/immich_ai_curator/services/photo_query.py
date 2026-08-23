@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from immich_ai_curator.services.intelligence import IntelligenceProvider, IntelligenceSignal, SignalStatus
@@ -46,6 +46,8 @@ class QuerySignal:
     error_reason: str | None = None
     person_id: str | None = None
     person_name: str | None = None
+    strategy: str | None = None
+    person_constraint: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -70,6 +72,8 @@ class QuerySignal:
             "error_reason": self.error_reason,
             "person_id": self.person_id,
             "person_name": self.person_name,
+            "strategy": self.strategy,
+            "person_constraint": self.person_constraint,
         }
 
 
@@ -189,6 +193,13 @@ class _RetrievedCandidates:
     asset_ids: tuple[str, ...] | None
 
 
+@dataclass(frozen=True, slots=True)
+class _ResolvedPerson:
+    signal: QuerySignal
+    person_id: str | None
+    display_name: str | None
+
+
 class PhotoQueryService:
     """Deterministic read-only query executor with fixed bounded pagination budgets."""
 
@@ -223,6 +234,9 @@ class PhotoQueryService:
             )
 
         budget = _RequestBudget(self._MAX_EXTERNAL_REQUESTS)
+        if parsed.person_name is not None and parsed.semantic_query is not None:
+            return await self._execute_person_constrained_smart_search(parsed, budget)
+
         person_result: _RetrievedCandidates | None = None
         semantic_result: _RetrievedCandidates | None = None
         if parsed.person_name is not None:
@@ -238,15 +252,36 @@ class PhotoQueryService:
     async def _execute_person_signal(
         self, person_name: str, budget: _RequestBudget
     ) -> _RetrievedCandidates:
+        resolved = await self._resolve_person(person_name, budget)
+        if resolved.person_id is None:
+            asset_ids = () if resolved.signal.error_reason == "person_not_found" else None
+            return _RetrievedCandidates(resolved.signal, asset_ids)
+        return await self._retrieve_pages(
+            signal="person",
+            requested_value=person_name,
+            budget=budget,
+            fetch_page=lambda page: self.provider.search_assets_by_person(
+                resolved.person_id, page=page, size=self._PAGE_SIZE
+            ),
+            person_id=resolved.person_id,
+            person_name=resolved.display_name,
+            initial_request_count=resolved.signal.request_count,
+        )
+
+    async def _resolve_person(self, person_name: str, budget: _RequestBudget) -> _ResolvedPerson:
         if not budget.consume():
-            return self._request_budget_exhausted("person", person_name, request_count=0)
+            signal = self._request_budget_exhausted("person", person_name, request_count=0).signal
+            return _ResolvedPerson(signal, None, None)
         resolution = await self.provider.search_people(person_name)
         if resolution.status is not SignalStatus.AVAILABLE:
-            return self._from_terminal_signal("person", person_name, resolution, request_count=1)
+            signal = self._from_terminal_signal("person", person_name, resolution, request_count=1).signal
+            return _ResolvedPerson(signal, None, None)
 
-        matches = tuple(match for match in resolution.data or () if match.display_name.casefold() == person_name.casefold())
+        matches = tuple(
+            match for match in resolution.data or () if match.display_name.casefold() == person_name.casefold()
+        )
         if not matches:
-            return _RetrievedCandidates(
+            return _ResolvedPerson(
                 self._signal(
                     "person",
                     SignalStatus.AVAILABLE,
@@ -263,10 +298,11 @@ class PhotoQueryService:
                     stop_reason="end_of_results",
                     error_reason="person_not_found",
                 ),
-                (),
+                None,
+                None,
             )
         if len(matches) > 1:
-            return _RetrievedCandidates(
+            return _ResolvedPerson(
                 self._signal(
                     "person",
                     SignalStatus.AVAILABLE,
@@ -284,19 +320,29 @@ class PhotoQueryService:
                     error_reason="ambiguous_person_match",
                 ),
                 None,
+                None,
             )
 
         person = matches[0]
-        return await self._retrieve_pages(
-            signal="person",
-            requested_value=person_name,
-            budget=budget,
-            fetch_page=lambda page: self.provider.search_assets_by_person(
-                person.person_id, page=page, size=self._PAGE_SIZE
+        return _ResolvedPerson(
+            self._signal(
+                "person",
+                SignalStatus.AVAILABLE,
+                resolution.source,
+                resolution.source_version,
+                person_name,
+                count=1,
+                total_count=1,
+                used=True,
+                pages_examined=0,
+                examined_candidates=0,
+                unique_candidates=0,
+                request_count=1,
+                stop_reason="end_of_results",
+                person_name=person.display_name,
             ),
-            person_id=person.person_id,
-            person_name=person.display_name,
-            initial_request_count=1,
+            person.person_id,
+            person.display_name,
         )
 
     async def _execute_semantic_signal(
@@ -307,6 +353,72 @@ class PhotoQueryService:
             requested_value=semantic_query,
             budget=budget,
             fetch_page=lambda page: self.provider.search_text(semantic_query, page=page, size=self._PAGE_SIZE),
+        )
+
+    async def _execute_person_constrained_smart_search(
+        self, parsed: ParsedPhotoQuery, budget: _RequestBudget
+    ) -> PhotoQueryExecution:
+        assert parsed.person_name is not None
+        assert parsed.semantic_query is not None
+        resolved = await self._resolve_person(parsed.person_name, budget)
+        if resolved.person_id is None:
+            if resolved.signal.error_reason == "person_not_found":
+                return self._execution(
+                    PhotoQueryStatus.COMPLETED,
+                    parsed,
+                    (),
+                    "person_not_found",
+                    (resolved.signal,),
+                    f"No exact Immich person match was found for '{parsed.person_name}'; Smart Search was not requested.",
+                    reason="person_not_found",
+                )
+            status = PhotoQueryStatus.FAILED if resolved.signal.status is SignalStatus.FAILED else PhotoQueryStatus.UNAVAILABLE
+            return self._execution(
+                status,
+                parsed,
+                (),
+                None,
+                (resolved.signal,),
+                self._person_resolution_failure_explanation(resolved.signal),
+                reason=resolved.signal.error_reason,
+            )
+
+        smart_result = await self._retrieve_pages(
+            signal="smart_search",
+            requested_value=parsed.semantic_query,
+            budget=budget,
+            fetch_page=lambda page: self.provider.search_text_for_person(
+                parsed.semantic_query, resolved.person_id, page=page, size=self._PAGE_SIZE
+            ),
+        )
+        composed_signal = replace(
+            smart_result.signal,
+            strategy="server_side_person_constrained",
+            person_id=None,
+            person_name=resolved.display_name,
+            person_constraint=resolved.display_name,
+        )
+        smart_result = _RetrievedCandidates(composed_signal, smart_result.asset_ids)
+        signals = (resolved.signal, composed_signal)
+        if composed_signal.status is SignalStatus.AVAILABLE and composed_signal.used:
+            return self._execution(
+                PhotoQueryStatus.COMPLETED,
+                parsed,
+                smart_result.asset_ids or (),
+                "server_side_person_constrained",
+                signals,
+                self._server_composed_explanation(smart_result.asset_ids or (), composed_signal),
+            )
+
+        status = PhotoQueryStatus.FAILED if composed_signal.status is SignalStatus.FAILED else PhotoQueryStatus.UNAVAILABLE
+        return self._execution(
+            status,
+            parsed,
+            (),
+            "server_side_person_constrained",
+            signals,
+            self._server_composed_failure_explanation(composed_signal),
+            reason=composed_signal.error_reason or composed_signal.stop_reason,
         )
 
     async def _retrieve_pages(
@@ -496,6 +608,7 @@ class PhotoQueryService:
         examined_candidates: int, unique_candidates: int, request_count: int,
         stop_reason: str | None, truncated: bool = False, failed_page: int | None = None,
         error_reason: str | None = None, person_id: str | None = None, person_name: str | None = None,
+        strategy: str | None = None, person_constraint: str | None = None,
     ) -> QuerySignal:
         return QuerySignal(
             signal=signal, status=status, source=source, source_version=source_version,
@@ -505,7 +618,8 @@ class PhotoQueryService:
             examined_candidates=examined_candidates, candidate_budget=self._CANDIDATE_BUDGET,
             unique_candidates=unique_candidates, request_count=request_count,
             stop_reason=stop_reason, failed_page=failed_page, error_reason=error_reason,
-            person_id=person_id, person_name=person_name,
+            person_id=person_id, person_name=person_name, strategy=strategy,
+            person_constraint=person_constraint,
         )
 
     def _aggregate(
@@ -515,58 +629,34 @@ class PhotoQueryService:
         semantic_result: _RetrievedCandidates | None,
         signals: tuple[QuerySignal, ...],
     ) -> PhotoQueryExecution:
-        person_signal = person_result.signal if person_result else None
-        semantic_signal = semantic_result.signal if semantic_result else None
-        person_ids = person_result.asset_ids if person_result else None
-        semantic_ids = semantic_result.asset_ids if semantic_result else None
-        person_complete = (
-            person_signal is not None
-            and person_signal.status is SignalStatus.AVAILABLE
-            and person_signal.used
-            and person_ids is not None
-        )
-        semantic_complete = (
-            semantic_signal is not None
-            and semantic_signal.status is SignalStatus.AVAILABLE
-            and semantic_signal.used
-            and semantic_ids is not None
-        )
-        person_failed = person_signal is not None and person_signal.status is SignalStatus.FAILED
-        semantic_failed = semantic_signal is not None and semantic_signal.status is SignalStatus.FAILED
+        if person_result is not None:
+            signal = person_result.signal
+            if signal.status is SignalStatus.AVAILABLE and signal.used and person_result.asset_ids is not None:
+                return self._execution(
+                    PhotoQueryStatus.COMPLETED,
+                    parsed,
+                    person_result.asset_ids,
+                    "person_only",
+                    signals,
+                    self._fallback_explanation(signal, None),
+                )
+        if semantic_result is not None:
+            signal = semantic_result.signal
+            if signal.status is SignalStatus.AVAILABLE and signal.used and semantic_result.asset_ids is not None:
+                return self._execution(
+                    PhotoQueryStatus.COMPLETED,
+                    parsed,
+                    semantic_result.asset_ids,
+                    "semantic_only",
+                    signals,
+                    self._fallback_explanation(signal, None),
+                )
 
-        if person_complete and semantic_complete:
-            asset_ids = tuple(sorted(set(person_ids or ()).intersection(semantic_ids or ())))
-            return self._execution(
-                PhotoQueryStatus.COMPLETED, parsed, asset_ids, "intersection", signals,
-                self._intersection_explanation(asset_ids, person_signal, semantic_signal),
-            )
-
-        if person_complete and semantic_result is None:
-            return self._execution(
-                PhotoQueryStatus.COMPLETED, parsed, person_ids or (), "person_only", signals,
-                self._fallback_explanation(person_signal, None),
-            )
-        if semantic_complete and person_result is None:
-            return self._execution(
-                PhotoQueryStatus.COMPLETED, parsed, semantic_ids or (), "semantic_only", signals,
-                self._fallback_explanation(semantic_signal, None),
-            )
-
-        available_result = person_result if person_complete else semantic_result if semantic_complete else None
-        if available_result is not None:
-            available_signal = available_result.signal
-            incomplete_signal = semantic_signal if person_complete else person_signal
-            combination = "person_only" if person_complete else "semantic_only"
-            return self._execution(
-                PhotoQueryStatus.PARTIAL, parsed, available_result.asset_ids or (), combination, signals,
-                self._fallback_explanation(available_signal, incomplete_signal),
-                reason="One requested constraint was not fully available for deterministic intersection.",
-            )
-
-        status = PhotoQueryStatus.FAILED if person_failed or semantic_failed else PhotoQueryStatus.UNAVAILABLE
+        failed = any(signal.status is SignalStatus.FAILED for signal in signals)
+        status = PhotoQueryStatus.FAILED if failed else PhotoQueryStatus.UNAVAILABLE
         return self._execution(
             status, parsed, (), None, signals, self._no_signal_explanation(signals),
-            reason="No requested constraint could be fully evaluated.",
+            reason="The requested signal could not be fully evaluated.",
         )
 
     def _execution(
@@ -587,19 +677,38 @@ class PhotoQueryService:
         return tuple(sorted(set(asset_ids)))
 
     @staticmethod
-    def _intersection_explanation(
-        asset_ids: tuple[str, ...], person_signal: QuerySignal, semantic_signal: QuerySignal
-    ) -> str:
-        truncation = (
-            " No overlap was found only among examined bounded candidates; this does not prove that no photo exists."
-            if not asset_ids and (person_signal.truncated or semantic_signal.truncated)
-            else ""
-        )
+    def _server_composed_explanation(asset_ids: tuple[str, ...], signal: QuerySignal) -> str:
+        person = signal.person_constraint or signal.person_name or "the resolved person"
+        if asset_ids:
+            truncation = (
+                " Results are bounded to the examined server-ranked candidate set and may be incomplete."
+                if signal.truncated
+                else ""
+            )
+            return (
+                f"Found {len(asset_ids)} assets from Immich Smart Search query '{signal.requested_value}' "
+                f"constrained to person '{person}'.{truncation}"
+            )
+        if signal.truncated:
+            return (
+                "No matching result was returned within the examined bounded server-ranked result set; "
+                "this does not prove that no photo exists."
+            )
         return (
-            f"Found {len(asset_ids)} assets after intersecting {person_signal.unique_candidates} assets matching person "
-            f"'{person_signal.person_name or person_signal.requested_value}' and {semantic_signal.unique_candidates} assets "
-            f"matching Smart Search query '{semantic_signal.requested_value}'.{truncation}"
+            f"No matching result was returned by Immich Smart Search for query '{signal.requested_value}' "
+            f"with person constraint '{person}'."
         )
+
+    @staticmethod
+    def _server_composed_failure_explanation(signal: QuerySignal) -> str:
+        reason = signal.stop_reason or signal.error_reason or signal.status.value
+        qualifier = "was not evaluated" if signal.pages_examined == 0 else "did not complete"
+        return f"Server-side person-constrained Smart Search {qualifier} because {reason}."
+
+    @staticmethod
+    def _person_resolution_failure_explanation(signal: QuerySignal) -> str:
+        reason = signal.stop_reason or signal.error_reason or signal.status.value
+        return f"Person resolution was not available because {reason}; Smart Search was not requested."
 
     @staticmethod
     def _fallback_explanation(available_signal: QuerySignal, incomplete_signal: QuerySignal | None) -> str:

@@ -211,6 +211,18 @@ class ImmichV3IntelligenceAdapter(IntelligenceProvider):
             raise ValueError("query is required")
         return await self._search({"query": query.strip(), "page": page, "size": size}, query_type="text")
 
+    async def search_text_for_person(
+        self, query: str, person_id: str, page: int = 1, size: int = 50
+    ) -> IntelligenceSignal[ImmichSmartSearchPage]:
+        if not query or not query.strip():
+            raise ValueError("query is required")
+        if not person_id:
+            raise ValueError("person_id is required")
+        return await self._search(
+            {"query": query.strip(), "personIds": [person_id], "page": page, "size": size},
+            query_type="text_person",
+        )
+
     async def search_by_asset(self, asset_id: str, page: int = 1, size: int = 50) -> IntelligenceSignal[ImmichSmartSearchPage]:
         if not asset_id:
             raise ValueError("asset_id is required")

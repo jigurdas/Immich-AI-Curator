@@ -184,5 +184,12 @@ class IntelligenceProvider(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    async def search_text_for_person(
+        self, query: str, person_id: str, page: int = 1, size: int = 50
+    ) -> IntelligenceSignal[ImmichSmartSearchPage]:
+        """Perform one server-side Smart Search constrained by one resolved person."""
+        raise NotImplementedError
+
+    @abstractmethod
     async def search_by_asset(self, asset_id: str, page: int = 1, size: int = 50) -> IntelligenceSignal[ImmichSmartSearchPage]:
         raise NotImplementedError

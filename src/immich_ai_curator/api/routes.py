@@ -57,6 +57,8 @@ class QuerySignalResponse(BaseModel):
     error_reason: str | None
     person_id: str | None
     person_name: str | None
+    strategy: str | None
+    person_constraint: str | None
 
 
 class QueryAssetResponse(BaseModel):
@@ -66,7 +68,9 @@ class QueryAssetResponse(BaseModel):
 
 class QueryExplanationResponse(BaseModel):
     summary: str
-    combination: Literal["intersection", "person_only", "semantic_only"] | None
+    combination: Literal[
+        "intersection", "person_only", "semantic_only", "server_side_person_constrained", "person_not_found"
+    ] | None
 
 
 class PhotoQueryResponse(BaseModel):

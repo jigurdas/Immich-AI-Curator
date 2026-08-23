@@ -60,5 +60,10 @@ class ImmichIntelligenceProvider(IntelligenceProvider):
     async def search_text(self, query: str, page: int = 1, size: int = 50) -> IntelligenceSignal[ImmichSmartSearchPage]:
         return await self.adapter.search_text(query=query, page=page, size=size)
 
+    async def search_text_for_person(
+        self, query: str, person_id: str, page: int = 1, size: int = 50
+    ) -> IntelligenceSignal[ImmichSmartSearchPage]:
+        return await self.adapter.search_text_for_person(query=query, person_id=person_id, page=page, size=size)
+
     async def search_by_asset(self, asset_id: str, page: int = 1, size: int = 50) -> IntelligenceSignal[ImmichSmartSearchPage]:
         return await self.adapter.search_by_asset(asset_id=asset_id, page=page, size=size)
