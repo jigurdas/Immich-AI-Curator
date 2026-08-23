@@ -139,6 +139,42 @@ class ToolTrace:
 
 
 @dataclass(frozen=True, slots=True)
+class ConversationTimingStage:
+    stage: str
+    duration_ms: int
+    remaining_budget_before_ms: int
+    round_number: int | None
+    tool: str | None
+    outcome: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "stage": self.stage,
+            "duration_ms": self.duration_ms,
+            "remaining_budget_before_ms": self.remaining_budget_before_ms,
+            "round": self.round_number,
+            "tool": self.tool,
+            "outcome": self.outcome,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationTiming:
+    total_duration_ms: int
+    execution_budget_ms: int
+    finalizer_started: bool
+    stages: tuple[ConversationTimingStage, ...]
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "total_duration_ms": self.total_duration_ms,
+            "execution_budget_ms": self.execution_budget_ms,
+            "finalizer_started": self.finalizer_started,
+            "stages": [stage.to_dict() for stage in self.stages],
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class ConversationResult:
     status: ConversationStatus
     answer: str
@@ -149,6 +185,7 @@ class ConversationResult:
     action: DurableActionRecord | None
     reason: str | None
     budget: ConversationBudget
+    timing: ConversationTiming | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -176,7 +213,49 @@ class ConversationResult:
             "action": self.action.to_dict() if self.action else None,
             "reason": self.reason,
             "budget": asdict(self.budget),
+            "timing": self.timing.to_dict() if self.timing is not None else None,
         }
+
+
+class _ConversationTimingRecorder:
+    def __init__(self, budget: ConversationBudget) -> None:
+        self.started = time.monotonic()
+        self.execution_budget_ms = int(budget.max_execution_seconds * 1_000)
+        self._stages: list[ConversationTimingStage] = []
+
+    def start_stage(self) -> tuple[float, int]:
+        now = time.monotonic()
+        elapsed_ms = int((now - self.started) * 1_000)
+        return now, max(0, self.execution_budget_ms - elapsed_ms)
+
+    def finish_stage(
+        self,
+        *,
+        stage: str,
+        started: float,
+        remaining_budget_before_ms: int,
+        outcome: str,
+        round_number: int | None = None,
+        tool: str | None = None,
+    ) -> None:
+        self._stages.append(
+            ConversationTimingStage(
+                stage=stage,
+                duration_ms=max(0, int((time.monotonic() - started) * 1_000)),
+                remaining_budget_before_ms=remaining_budget_before_ms,
+                round_number=round_number,
+                tool=tool,
+                outcome=outcome,
+            )
+        )
+
+    def snapshot(self, *, finalizer_started: bool) -> ConversationTiming:
+        return ConversationTiming(
+            total_duration_ms=max(0, int((time.monotonic() - self.started) * 1_000)),
+            execution_budget_ms=self.execution_budget_ms,
+            finalizer_started=finalizer_started,
+            stages=tuple(self._stages),
+        )
 
 
 class LLMProviderError(Exception):
@@ -386,6 +465,7 @@ class BoundedConversationService:
     async def converse(self, user_message: str) -> ConversationResult:
         if not user_message or not user_message.strip() or len(user_message) > 1_000:
             return self._failed_result("invalid_user_message")
+        timing = _ConversationTimingRecorder(self.budget)
         try:
             definitions = await self.tools.list_tools()
         except (RuntimeError, ValueError):
@@ -395,7 +475,7 @@ class BoundedConversationService:
         if not catalogue:
             return self._unavailable_result("no_read_tools_available")
 
-        started = time.monotonic()
+        started = timing.started
         traces: list[ToolTrace] = []
         observed_person_ids: set[str] = set()
         observed_asset_ids: set[str] = set()
@@ -409,6 +489,7 @@ class BoundedConversationService:
                 stop_reason = "execution_time_budget_exhausted"
                 traces.append(self._budget_trace(round_number, stop_reason))
                 break
+            planner_started, planner_remaining = timing.start_stage()
             try:
                 decision = await self.llm_provider.decide(
                     user_message=user_message.strip(),
@@ -417,9 +498,32 @@ class BoundedConversationService:
                     budget=self.budget,
                 )
             except LLMProviderError as exc:
-                return self._finalize_unavailable_or_failed(traces, str(exc))
+                timing.finish_stage(
+                    stage="planner",
+                    started=planner_started,
+                    remaining_budget_before_ms=planner_remaining,
+                    round_number=round_number,
+                    outcome="llm_provider_error",
+                )
+                return self._finalize_unavailable_or_failed(traces, str(exc), timing=timing.snapshot(finalizer_started=False))
             except (RuntimeError, ValueError, TypeError):
-                return self._finalize_unavailable_or_failed(traces, "llm_provider_failed")
+                timing.finish_stage(
+                    stage="planner",
+                    started=planner_started,
+                    remaining_budget_before_ms=planner_remaining,
+                    round_number=round_number,
+                    outcome="failed",
+                )
+                return self._finalize_unavailable_or_failed(
+                    traces, "llm_provider_failed", timing=timing.snapshot(finalizer_started=False)
+                )
+            timing.finish_stage(
+                stage="planner",
+                started=planner_started,
+                remaining_budget_before_ms=planner_remaining,
+                round_number=round_number,
+                outcome="completed",
+            )
 
             if len(decision.tool_calls) > self.budget.max_tool_calls_per_round:
                 traces.append(self._rejected_trace(round_number, "agent_decision", "too_many_tool_calls_in_round"))
@@ -437,6 +541,7 @@ class BoundedConversationService:
                     traces.append(self._budget_trace(round_number, stop_reason))
                     break
                 total_calls += 1
+                tool_started, tool_remaining = timing.start_stage()
                 trace = await self._execute_call(
                     trace_id=f"trace-{len(traces) + 1}",
                     round_number=round_number,
@@ -446,6 +551,14 @@ class BoundedConversationService:
                     call_fingerprints=call_fingerprints,
                     observed_person_ids=observed_person_ids,
                     observed_asset_ids=observed_asset_ids,
+                )
+                timing.finish_stage(
+                    stage="tool",
+                    started=tool_started,
+                    remaining_budget_before_ms=tool_remaining,
+                    round_number=round_number,
+                    tool=proposed_call.tool,
+                    outcome=trace.status.value,
                 )
                 traces.append(trace)
                 self._observe_ids(trace, observed_person_ids, observed_asset_ids)
@@ -462,6 +575,7 @@ class BoundedConversationService:
             traces=traces,
             observed_asset_ids=observed_asset_ids,
             stop_reason=stop_reason,
+            timing=timing,
         )
 
     async def _execute_call(
@@ -533,7 +647,9 @@ class BoundedConversationService:
         traces: list[ToolTrace],
         observed_asset_ids: set[str],
         stop_reason: str | None,
+        timing: _ConversationTimingRecorder,
     ) -> ConversationResult:
+        finalizer_started, finalizer_remaining = timing.start_stage()
         try:
             final = await self.llm_provider.finalize(
                 user_message=user_message,
@@ -541,9 +657,31 @@ class BoundedConversationService:
                 budget=self.budget,
             )
         except LLMProviderError as exc:
-            return self._finalize_unavailable_or_failed(traces, str(exc), stop_reason)
+            timing.finish_stage(
+                stage="finalizer",
+                started=finalizer_started,
+                remaining_budget_before_ms=finalizer_remaining,
+                outcome="llm_provider_error",
+            )
+            return self._finalize_unavailable_or_failed(
+                traces, str(exc), stop_reason, timing=timing.snapshot(finalizer_started=True)
+            )
         except (RuntimeError, ValueError, TypeError):
-            return self._finalize_unavailable_or_failed(traces, "llm_provider_failed", stop_reason)
+            timing.finish_stage(
+                stage="finalizer",
+                started=finalizer_started,
+                remaining_budget_before_ms=finalizer_remaining,
+                outcome="failed",
+            )
+            return self._finalize_unavailable_or_failed(
+                traces, "llm_provider_failed", stop_reason, timing=timing.snapshot(finalizer_started=True)
+            )
+        timing.finish_stage(
+            stage="finalizer",
+            started=finalizer_started,
+            remaining_budget_before_ms=finalizer_remaining,
+            outcome="completed",
+        )
 
         available_refs = {trace.trace_id for trace in traces if trace.status in {ConversationTraceStatus.AVAILABLE, ConversationTraceStatus.EMPTY}}
         facts = _validated_claims(final.facts, available_refs, self.budget.max_evidence_references)
@@ -554,7 +692,10 @@ class BoundedConversationService:
         if action is None and final.album_suggestion is not None and status is ConversationStatus.COMPLETED:
             status, reason = ConversationStatus.PARTIAL, "invalid_or_unavailable_album_suggestion"
         answer = final.answer.strip()[:2000] if final.answer.strip() else _fallback_answer(status, traces, reason)
-        return ConversationResult(status, answer, facts, inferences, recommendation, tuple(traces), action, reason, self.budget)
+        return ConversationResult(
+            status, answer, facts, inferences, recommendation, tuple(traces), action, reason, self.budget,
+            timing.snapshot(finalizer_started=True),
+        )
 
     async def _persist_valid_suggestion(
         self,
@@ -608,11 +749,18 @@ class BoundedConversationService:
         return ConversationResult(ConversationStatus.UNAVAILABLE, _fallback_answer(ConversationStatus.UNAVAILABLE, [], reason), (), (), None, (), None, reason, self.budget)
 
     def _finalize_unavailable_or_failed(
-        self, traces: list[ToolTrace], reason: str, stop_reason: str | None = None
+        self,
+        traces: list[ToolTrace],
+        reason: str,
+        stop_reason: str | None = None,
+        timing: ConversationTiming | None = None,
     ) -> ConversationResult:
         status = ConversationStatus.PARTIAL if traces else ConversationStatus.UNAVAILABLE
         combined_reason = stop_reason or reason
-        return ConversationResult(status, _fallback_answer(status, traces, combined_reason), (), (), None, tuple(traces), None, combined_reason, self.budget)
+        return ConversationResult(
+            status, _fallback_answer(status, traces, combined_reason), (), (), None, tuple(traces), None,
+            combined_reason, self.budget, timing,
+        )
 
     def _rejected_trace(self, round_number: int, tool: str, reason: str, trace_id: str | None = None) -> ToolTrace:
         return ToolTrace(trace_id or f"trace-{round_number}-{tool}-{uuid_fragment(len(tool))}", round_number, tool, ConversationTraceStatus.REJECTED, "curator", self._VERSION, 0, False, reason, {}, ())

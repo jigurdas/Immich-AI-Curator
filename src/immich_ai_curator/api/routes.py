@@ -138,6 +138,22 @@ class ConversationBudgetResponse(BaseModel):
     max_execution_seconds: float
 
 
+class ConversationTimingStageResponse(BaseModel):
+    stage: Literal["planner", "tool", "finalizer"]
+    duration_ms: int
+    remaining_budget_before_ms: int
+    round: int | None
+    tool: str | None
+    outcome: str
+
+
+class ConversationTimingResponse(BaseModel):
+    total_duration_ms: int
+    execution_budget_ms: int
+    finalizer_started: bool
+    stages: list[ConversationTimingStageResponse]
+
+
 class ConversationResponse(BaseModel):
     status: Literal["completed", "partial", "unavailable", "failed"]
     answer: str
@@ -148,6 +164,7 @@ class ConversationResponse(BaseModel):
     action: ActionResponse | None
     reason: str | None
     budget: ConversationBudgetResponse
+    timing: ConversationTimingResponse | None
 
 
 class ParsedPhotoQueryResponse(BaseModel):

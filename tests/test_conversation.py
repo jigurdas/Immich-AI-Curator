@@ -386,3 +386,24 @@ def test_conversational_search_serialization_uses_photo_query_execution_contract
     assert asset_ids == ("asset-1",)
     assert person_ids == ()
     assert truncated is True
+
+
+@pytest.mark.asyncio
+async def test_conversation_timing_records_planner_tool_and_finalizer_without_sensitive_payloads() -> None:
+    llm = ScriptedLLM(
+        [LLMDecision((LLMToolCall("search_person", {"name": "Andrii"}),), True)],
+        final_with_refs("trace-1"),
+    )
+    conversation, _, _ = service(llm)
+
+    result = await conversation.converse("Find Andrii")
+
+    assert result.timing is not None
+    timing = result.timing.to_dict()
+    assert timing["execution_budget_ms"] == 20_000
+    assert timing["total_duration_ms"] >= 0
+    assert timing["finalizer_started"] is True
+    assert [stage["stage"] for stage in timing["stages"]] == ["planner", "tool", "finalizer"]
+    assert timing["stages"][1]["tool"] == "search_person"
+    assert all(stage["duration_ms"] >= 0 for stage in timing["stages"])
+    assert all("Andrii" not in str(stage) for stage in timing["stages"])
