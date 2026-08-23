@@ -74,6 +74,12 @@ async def test_adapter_rejects_invalid_search_input_before_transport() -> None:
         await adapter.search_text("travel", page=0)
     with pytest.raises(ValueError, match="size must be between 1 and 1000"):
         await adapter.search_text("travel", size=1001)
+    with pytest.raises(ValueError, match="query is required"):
+        await adapter.search_text_for_person("  ", "person-1")
+    with pytest.raises(ValueError, match="person_id is required"):
+        await adapter.search_text_for_person("travel", "")
+    with pytest.raises(ValueError, match="page must be positive"):
+        await adapter.search_text_for_person("travel", "person-1", page=0)
 
 
 def test_analysis_service_keeps_intelligence_provider_lazy_and_injected() -> None:

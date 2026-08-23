@@ -146,6 +146,14 @@ class _IntelligenceFixtureHandler(BaseHTTPRequestHandler):
         if status is not None:
             self._send_json({"message": f"fixture page status {status}"}, status=status)
             return
+        person_ids = payload.get("personIds")
+        if person_ids is not None:
+            if person_ids != ["person-1"]:
+                self._send_json(self._asset_search_response([], total=0, next_page=None))
+                return
+            asset_ids, total, next_page = self.server.composed_smart_search_pages.get(query, {}).get(page, ([], 0, None))
+            self._send_json(self._asset_search_response(asset_ids, total=total, next_page=next_page))
+            return
         if query in self.server.smart_search_pages:
             asset_ids, total, next_page = self.server.smart_search_pages[query].get(page, ([], 0, None))
             self._send_json(self._asset_search_response(asset_ids, total=total, next_page=next_page))
@@ -225,6 +233,9 @@ class IntelligenceFixtureServer(ThreadingHTTPServer):
             2: ([], 5, None),
         }
         self.smart_search_pages: dict[str, dict[int, tuple[list[str], int, int | None]]] = {
+            "red Subaru": {1: (["global-asset-a", "global-asset-b"], 2, None)}
+        }
+        self.composed_smart_search_pages: dict[str, dict[int, tuple[list[str], int, int | None]]] = {
             "red Subaru": {1: (["asset-b", "asset-c", "asset-c"], 3, None)}
         }
         self.status_overrides: dict[tuple[str, str], int] = {}
@@ -316,6 +327,7 @@ async def test_reads_normalized_intelligence_signals_over_real_http(intelligence
     albums = await provider.list_albums()
     stacks = await provider.list_stacks()
     text_search = await provider.search_text("travel", page=1, size=2)
+    person_text_search = await provider.search_text_for_person("red Subaru", "person-1", page=1, size=2)
     asset_search = await provider.search_by_asset("asset-a", page=1, size=2)
 
     assert duplicates.status is SignalStatus.AVAILABLE
@@ -344,9 +356,12 @@ async def test_reads_normalized_intelligence_signals_over_real_http(intelligence
     assert albums.data[0].album_id == "album-1"
     assert stacks.data[0].primary_asset_id == "asset-a"
     assert text_search.data.query_type == "text"
+    assert person_text_search.data.query_type == "text_person"
     assert asset_search.data.query_type == "asset"
     assert text_search.data.asset_ids == ("asset-b",)
+    assert person_text_search.data.asset_ids == ("asset-b", "asset-c", "asset-c")
     assert asset_search.data.asset_ids == ("asset-b",)
+    assert ("/api/search/smart", {"query": "red Subaru", "personIds": ["person-1"], "page": 1, "size": 2}) in intelligence_server.post_payloads
 
     methods_and_paths = {(method, path) for method, path, _ in intelligence_server.requests}
     assert ("GET", "/api/duplicates") in methods_and_paths
@@ -456,6 +471,35 @@ async def test_timeout_malformed_oversized_and_partial_signals_fail_closed(intel
 
 @pytest.mark.integration
 @pytest.mark.asyncio
+async def test_composed_smart_search_maps_timeout_and_http_failures_over_real_http(
+    intelligence_server: IntelligenceFixtureServer,
+) -> None:
+    intelligence_server.status_overrides[("POST", "/api/search/smart")] = 400
+    rejected = await make_provider(intelligence_server).search_text_for_person("red Subaru", "person-1", page=1, size=2)
+
+    assert rejected.status is SignalStatus.FAILED
+    assert rejected.error_reason == "request_rejected"
+
+    intelligence_server.status_overrides.clear()
+    intelligence_server.status_overrides[("POST", "/api/search/smart")] = 503
+    failed = await make_provider(intelligence_server).search_text_for_person("red Subaru", "person-1", page=1, size=2)
+
+    assert failed.status is SignalStatus.FAILED
+    assert failed.error_reason == "server_error"
+
+    intelligence_server.status_overrides.clear()
+    intelligence_server.timeout_paths.add(("POST", "/api/search/smart"))
+    timed_out = await make_provider(intelligence_server, timeout_seconds=0.02).search_text_for_person(
+        "red Subaru", "person-1", page=1, size=2
+    )
+
+    assert timed_out.status is SignalStatus.FAILED
+    assert timed_out.error_reason == "timeout"
+    assert all("/original" not in path and "/thumbnail" not in path for _, path, _ in intelligence_server.requests)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
 async def test_person_resolution_and_person_asset_constraint_use_supported_real_http_contract(
     intelligence_server: IntelligenceFixtureServer,
 ) -> None:
@@ -517,19 +561,21 @@ async def test_conversational_query_runs_full_real_http_flow_without_media_downl
 
     assert result["status"] == "completed"
     assert result["parsed_query"] == {"person_name": "Andrii", "semantic_query": "red Subaru"}
-    assert result["count"] == 1
-    assert result["results"][0]["asset_id"] == "asset-b"
-    assert result["explanation"]["combination"] == "intersection"
-    assert "intersecting 2 assets matching person 'Andrii' and 2 assets matching Smart Search query 'red Subaru'" in result["explanation"]["summary"]
+    assert result["count"] == 2
+    assert [item["asset_id"] for item in result["results"]] == ["asset-b", "asset-c"]
+    assert result["explanation"]["combination"] == "server_side_person_constrained"
+    assert "Immich Smart Search query 'red Subaru' constrained to person 'Andrii'" in result["explanation"]["summary"]
     assert result["unavailable_signals"] == []
     assert result["failed_signals"] == []
+    assert result["signals"][1]["strategy"] == "server_side_person_constrained"
+    assert result["signals"][1]["person_constraint"] == "Andrii"
 
     methods_and_paths = {(method, path) for method, path, _ in intelligence_server.requests}
     assert ("GET", "/api/search/person") in methods_and_paths
-    assert ("POST", "/api/search/metadata") in methods_and_paths
-    assert ("POST", "/api/search/smart") in methods_and_paths
+    assert ("POST", "/api/search/metadata") not in methods_and_paths
+    assert ("/api/search/smart", {"query": "red Subaru", "personIds": ["person-1"], "page": 1, "size": 10}) in intelligence_server.post_payloads
     assert all("/original" not in path and "/thumbnail" not in path for _, path, _ in intelligence_server.requests)
-    assert all(method == "GET" or path in {"/api/search/metadata", "/api/search/smart"} for method, path, _ in intelligence_server.requests)
+    assert all(method == "GET" or path == "/api/search/smart" for method, path, _ in intelligence_server.requests)
 
 
 @pytest.mark.integration
@@ -542,23 +588,31 @@ async def test_query_preserves_unavailable_and_failed_signal_states_over_real_ht
         "find Andrii in front of red Subaru", limit=3
     )
 
-    assert person_unavailable["status"] == "partial"
-    assert person_unavailable["explanation"]["combination"] == "semantic_only"
+    assert person_unavailable["status"] == "unavailable"
+    assert person_unavailable["results"] == []
+    assert person_unavailable["explanation"]["combination"] is None
     assert person_unavailable["unavailable_signals"][0]["signal"] == "person"
     assert person_unavailable["unavailable_signals"][0]["error_reason"] == "capability_or_resource_unavailable"
-    assert "person constraint was not evaluated" in person_unavailable["explanation"]["summary"]
+    assert "Smart Search was not requested" in person_unavailable["explanation"]["summary"]
+    assert not any(path == "/api/search/metadata" for path, _ in intelligence_server.post_payloads)
+    assert not any(path == "/api/search/smart" for path, _ in intelligence_server.post_payloads)
 
+    intelligence_server.requests.clear()
+    intelligence_server.post_payloads.clear()
     intelligence_server.status_overrides.clear()
     intelligence_server.status_overrides[("POST", "/api/search/smart")] = 503
     smart_failed = await make_query_service(intelligence_server).query_photos(
         "find Andrii in front of red Subaru", limit=3
     )
 
-    assert smart_failed["status"] == "partial"
-    assert smart_failed["explanation"]["combination"] == "person_only"
+    assert smart_failed["status"] == "failed"
+    assert smart_failed["results"] == []
+    assert smart_failed["explanation"]["combination"] == "server_side_person_constrained"
     assert smart_failed["failed_signals"][0]["signal"] == "smart_search"
     assert smart_failed["failed_signals"][0]["error_reason"] == "server_error"
-    assert "Smart Search constraint was not evaluated" in smart_failed["explanation"]["summary"]
+    assert "Server-side person-constrained Smart Search was not evaluated" in smart_failed["explanation"]["summary"]
+    assert not any(path == "/api/search/metadata" for path, _ in intelligence_server.post_payloads)
+    assert ("POST", "/api/search/smart", {}) in intelligence_server.requests
 
 
 @pytest.mark.integration
@@ -618,77 +672,78 @@ async def test_query_api_requires_auth_and_returns_typed_real_http_result(
     assert unsupported.json()["status"] == "unsupported_query"
     payload = valid.json()
     assert payload["status"] == "completed"
-    assert [item["asset_id"] for item in payload["results"]] == ["asset-b"]
+    assert payload["explanation"]["combination"] == "server_side_person_constrained"
+    assert [item["asset_id"] for item in payload["results"]] == ["asset-b", "asset-c"]
     evidence = payload["results"][0]["signals"]
     assert [signal["signal"] for signal in evidence] == ["person", "smart_search"]
-    assert evidence[0]["person_id"] == "person-1"
+    assert evidence[0]["person_id"] is None
     assert evidence[0]["limit"] == 10
-    assert evidence[0]["pages_examined"] == 2
-    assert evidence[0]["stop_reason"] == "end_of_results"
+    assert evidence[0]["pages_examined"] == 0
+    assert evidence[0]["request_count"] == 1
     assert evidence[1]["limit"] == 10
     assert evidence[1]["pages_examined"] == 1
     assert evidence[1]["examined_candidates"] == 3
     assert evidence[1]["candidate_budget"] == 30
     assert evidence[1]["request_count"] == 1
     assert evidence[1]["failed_page"] is None
+    assert evidence[1]["strategy"] == "server_side_person_constrained"
+    assert evidence[1]["person_constraint"] == "Andrii"
     assert health.status_code == 200
     assert all("/original" not in path and "/thumbnail" not in path for _, path, _ in intelligence_server.requests)
 
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_bounded_multi_page_query_uses_at_most_seven_real_http_requests_and_finds_page_three_overlap(
+async def test_bounded_multi_page_composed_query_uses_four_real_http_requests_and_never_uses_independent_sets(
     intelligence_server: IntelligenceFixtureServer,
 ) -> None:
-    intelligence_server.person_search_pages = {
-        1: (["person-1"], 30, 2),
-        2: (["person-2"], 30, 3),
-        3: (["shared"], 30, 4),
-    }
-    intelligence_server.smart_search_pages["red car"] = {
-        1: (["smart-1"], 30, 2),
-        2: (["smart-2"], 30, 3),
-        3: (["shared"], 30, 4),
+    intelligence_server.smart_search_pages["red car"] = {1: (["global-top-n-only"], 1, None)}
+    intelligence_server.composed_smart_search_pages["red car"] = {
+        1: (["person-ranked-1"], 30, 2),
+        2: (["person-ranked-2"], 30, 3),
+        3: (["desired-person-result"], 30, 4),
     }
 
     result = await make_query_service(intelligence_server).query_photos("find Andrii near red car")
 
     assert result["status"] == "completed"
-    assert result["explanation"]["combination"] == "intersection"
-    assert [asset["asset_id"] for asset in result["results"]] == ["shared"]
+    assert result["explanation"]["combination"] == "server_side_person_constrained"
+    assert [asset["asset_id"] for asset in result["results"]] == [
+        "desired-person-result",
+        "person-ranked-1",
+        "person-ranked-2",
+    ]
     person, smart = result["signals"]
-    assert person["pages_examined"] == 3
+    assert person["pages_examined"] == 0
     assert smart["pages_examined"] == 3
-    assert person["stop_reason"] == "page_budget_exhausted"
     assert smart["stop_reason"] == "page_budget_exhausted"
-    assert person["examined_candidates"] == 3
     assert smart["examined_candidates"] == 3
+    assert smart["strategy"] == "server_side_person_constrained"
 
-    metadata_pages = [
-        payload["page"]
-        for path, payload in intelligence_server.post_payloads
-        if path == "/api/search/metadata"
+    metadata_pages = [payload for path, payload in intelligence_server.post_payloads if path == "/api/search/metadata"]
+    smart_payloads = [
+        payload for path, payload in intelligence_server.post_payloads if path == "/api/search/smart"
     ]
-    smart_pages = [
-        payload["page"]
-        for path, payload in intelligence_server.post_payloads
-        if path == "/api/search/smart" and payload.get("query") == "red car"
+    assert metadata_pages == []
+    assert smart_payloads == [
+        {"query": "red car", "personIds": ["person-1"], "page": 1, "size": 10},
+        {"query": "red car", "personIds": ["person-1"], "page": 2, "size": 10},
+        {"query": "red car", "personIds": ["person-1"], "page": 3, "size": 10},
     ]
-    assert metadata_pages == [1, 2, 3]
-    assert smart_pages == [1, 2, 3]
     external_requests = [
         (method, path)
         for method, path, _ in intelligence_server.requests
         if path in {"/api/search/person", "/api/search/metadata", "/api/search/smart"}
     ]
-    assert len(external_requests) == 7
+    assert len(external_requests) == 4
+    assert len(external_requests) <= 7
     assert all("/original" not in path and "/thumbnail" not in path for _, path, _ in intelligence_server.requests)
-    assert all(method == "GET" or path in {"/api/search/metadata", "/api/search/smart"} for method, path, _ in intelligence_server.requests)
+    assert all(method == "GET" or path == "/api/search/smart" for method, path, _ in intelligence_server.requests)
 
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_real_http_repeated_next_page_and_page_two_failure_fail_closed_without_hidden_fanout(
+async def test_real_http_repeated_next_page_and_composed_page_two_failure_fail_closed_without_hidden_fanout(
     intelligence_server: IntelligenceFixtureServer,
 ) -> None:
     intelligence_server.smart_search_pages["loop car"] = {1: (["asset-a"], 2, 1)}
@@ -706,32 +761,36 @@ async def test_real_http_repeated_next_page_and_page_two_failure_fail_closed_wit
 
     intelligence_server.requests.clear()
     intelligence_server.post_payloads.clear()
-    intelligence_server.person_search_pages = {1: (["asset-a"], 2, 2)}
-    intelligence_server.smart_search_pages["failure car"] = {1: (["asset-a"], 1, None)}
-    intelligence_server.page_status_overrides[("/api/search/metadata", 2)] = 503
-    partial = await make_query_service(intelligence_server).query_photos("find Andrii near failure car")
+    intelligence_server.composed_smart_search_pages["failure car"] = {1: (["asset-a"], 2, 2)}
+    intelligence_server.page_status_overrides[("/api/search/smart", 2)] = 503
+    failed = await make_query_service(intelligence_server).query_photos("find Andrii near failure car")
 
-    assert partial["status"] == "partial"
-    assert partial["explanation"]["combination"] == "semantic_only"
-    person, smart = partial["signals"]
-    assert person["status"] == "failed"
-    assert person["stop_reason"] == "page_request_failed"
-    assert person["failed_page"] == 2
-    assert smart["status"] == "available"
-    assert [asset["asset_id"] for asset in partial["results"]] == ["asset-a"]
-    assert len(intelligence_server.post_payloads) == 3
+    assert failed["status"] == "failed"
+    assert failed["results"] == []
+    person, smart = failed["signals"]
+    assert person["status"] == "available"
+    assert smart["status"] == "failed"
+    assert smart["stop_reason"] == "page_request_failed"
+    assert smart["failed_page"] == 2
+    assert len(intelligence_server.post_payloads) == 2
+    assert all(path == "/api/search/smart" for path, _ in intelligence_server.post_payloads)
+    assert all(payload.get("personIds") == ["person-1"] for _, payload in intelligence_server.post_payloads)
     assert all("/original" not in path and "/thumbnail" not in path for _, path, _ in intelligence_server.requests)
 
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_real_http_malformed_next_page_is_typed_query_failure(intelligence_server: IntelligenceFixtureServer) -> None:
-    intelligence_server.smart_search_pages["malformed car"] = {1: (["asset-a"], 1, "not-a-page")}  # type: ignore[dict-item]
+async def test_real_http_composed_malformed_next_page_is_typed_query_failure(
+    intelligence_server: IntelligenceFixtureServer,
+) -> None:
+    intelligence_server.composed_smart_search_pages["malformed car"] = {
+        1: (["asset-a"], 1, "not-a-page")
+    }  # type: ignore[dict-item]
 
-    result = await make_query_service(intelligence_server).query_photos("search malformed car")
+    result = await make_query_service(intelligence_server).query_photos("find Andrii near malformed car")
 
     assert result["status"] == "failed"
-    signal = result["signals"][0]
+    signal = result["signals"][1]
     assert signal["status"] == "failed"
     assert signal["stop_reason"] == "malformed_next_page"
     assert signal["failed_page"] == 1

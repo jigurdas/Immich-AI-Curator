@@ -100,7 +100,7 @@ signal: duplicate_group
 
 ### Implemented query scope and limits
 
-`POST /api/query` currently supports only explicit deterministic English-like patterns: `find <person>`, `find <person> in front of <scene>` (also `near` or `with`), and `search <scene>`. It resolves the person through Immich `GET /search/person`, retrieves bounded person candidates through Immich `POST /search/metadata` with `personIds`, optionally uses bounded Immich Smart Search, and applies stable intersection or explicit single-signal fallback. The response preserves `available`, `unavailable` and `failed` signal states, limit/truncation metadata, source provenance and a deterministic explanation.
+`POST /api/query` currently supports only explicit deterministic English-like patterns: `find <person>`, `find <person> in front of <scene>` (also `near` or `with`), and `search <scene>`. For a query containing both a uniquely resolved person and a semantic constraint, Curator calls Immich `GET /search/person` once and then uses bounded `POST /search/smart` with both `query` and `personIds`; it does not retrieve person metadata candidates or locally intersect independently ranked top-*N* sets. Person-only and semantic-only patterns retain their dedicated bounded signal paths. The response preserves `available`, `unavailable` and `failed` signal states, limit/truncation metadata, strategy/source provenance and a deterministic explanation without claiming unlimited recall.
 
 It does not claim general natural-language understanding. If a requested signal is unavailable, Curator returns an explicit partial or unavailable result; it does not download originals/thumbnails or invoke local media analysis.
 
@@ -124,13 +124,11 @@ The first backend **conversational photo search** vertical slice is implemented 
 ```text
 User: “Find Andrii in front of a red Subaru.”
   ↓
-Identify person and semantic constraints
+Resolve the person through supported Immich people search
   ↓
-Query supported Immich people and Smart Search signals
+Run bounded Immich Smart Search with both semantic query and person constraint
   ↓
-Aggregate candidate context
-  ↓
-Return results with an explanation of the selected signals
+Return server-ranked bounded results with strategy evidence and explanation
 ```
 
 The implementation deliberately establishes the query/signal boundary and deterministic explanation contract before any LLM or UI. General conversational language understanding remains planned.
