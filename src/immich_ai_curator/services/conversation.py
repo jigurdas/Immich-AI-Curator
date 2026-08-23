@@ -213,7 +213,20 @@ class OpenAICompatibleLLMProvider:
                     "maxItems": 2,
                     "items": {
                         "type": "object",
-                        "properties": {"tool": {"type": "string"}, "input": {"type": "object"}},
+                        "properties": {
+                            "tool": {"type": "string", "enum": ["conversational_search", "search_person", "search_smart_for_person", "list_albums", "list_people", "get_asset_context"]},
+                            "input": {
+                                "type": "object",
+                                "properties": {
+                                    "query": {"type": ["string", "null"]},
+                                    "name": {"type": ["string", "null"]},
+                                    "person_id": {"type": ["string", "null"]},
+                                    "asset_id": {"type": ["string", "null"]},
+                                },
+                                "required": ["query", "name", "person_id", "asset_id"],
+                                "additionalProperties": False,
+                            },
+                        },
                         "required": ["tool", "input"],
                         "additionalProperties": False,
                     },
@@ -231,36 +244,13 @@ class OpenAICompatibleLLMProvider:
             "type": "object",
             "properties": {
                 "answer": {"type": "string", "maxLength": 2000},
-                "facts": {"type": "array", "maxItems": 20, "items": {"$ref": "#/$defs/claim"}},
-                "inferences": {"type": "array", "maxItems": 20, "items": {"$ref": "#/$defs/claim"}},
-                "recommendation": {"anyOf": [{"$ref": "#/$defs/claim"}, {"type": "null"}]},
-                "album_suggestion": {"anyOf": [{"$ref": "#/$defs/suggestion"}, {"type": "null"}]},
+                "facts": {"type": "array", "maxItems": 20, "items": {"type": "object", "properties": {"text": {"type": "string", "maxLength": 1000}, "evidence_refs": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "string"}}}, "required": ["text", "evidence_refs"], "additionalProperties": False}},
+                "inferences": {"type": "array", "maxItems": 20, "items": {"type": "object", "properties": {"text": {"type": "string", "maxLength": 1000}, "evidence_refs": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "string"}}}, "required": ["text", "evidence_refs"], "additionalProperties": False}},
+                "recommendation": {"type": ["object", "null"], "properties": {"text": {"type": "string", "maxLength": 1000}, "evidence_refs": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "string"}}}, "required": ["text", "evidence_refs"], "additionalProperties": False},
+                "album_suggestion": {"type": ["object", "null"], "properties": {"title": {"type": "string", "maxLength": 255}, "asset_ids": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "string"}}, "evidence_refs": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "string"}}, "explanation": {"type": "string", "maxLength": 1000}, "uncertainty": {"type": "string", "maxLength": 1000}}, "required": ["title", "asset_ids", "evidence_refs", "explanation", "uncertainty"], "additionalProperties": False},
             },
             "required": ["answer", "facts", "inferences", "recommendation", "album_suggestion"],
             "additionalProperties": False,
-            "$defs": {
-                "claim": {
-                    "type": "object",
-                    "properties": {
-                        "text": {"type": "string", "maxLength": 1000},
-                        "evidence_refs": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "string"}},
-                    },
-                    "required": ["text", "evidence_refs"],
-                    "additionalProperties": False,
-                },
-                "suggestion": {
-                    "type": "object",
-                    "properties": {
-                        "title": {"type": "string", "maxLength": 255},
-                        "asset_ids": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "string"}},
-                        "evidence_refs": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "string"}},
-                        "explanation": {"type": "string", "maxLength": 1000},
-                        "uncertainty": {"type": "string", "maxLength": 1000},
-                    },
-                    "required": ["title", "asset_ids", "evidence_refs", "explanation", "uncertainty"],
-                    "additionalProperties": False,
-                },
-            },
         },
     }
 
@@ -289,13 +279,27 @@ class OpenAICompatibleLLMProvider:
         self.completion_token_parameter = completion_token_parameter
         self.use_json_schema = use_json_schema
 
+    @staticmethod
+    def _decision_system_prompt() -> str:
+        return (
+            "You are a bounded Curator planner. You may select only tools from the provided closed catalogue. "
+            "Never request a URL, HTTP method, header, database query, media file, mutation, confirmation, or tool not listed. "
+            "Use at most the supplied per-round count. When sufficient evidence exists or budget is exhausted, set finalize=true. "
+            "Return one JSON object only, exactly with tool_calls (an array of {tool,input} objects) and finalize (a boolean); use an empty tool_calls array when no tool is needed."
+        )
+
+    @staticmethod
+    def _final_system_prompt() -> str:
+        return (
+            "You are an evidence-grounded Curator responder. Use only the supplied typed traces. "
+            "Every fact, inference, recommendation and album suggestion must cite one or more trace_id values. "
+            "Keep facts, inferences and recommendations separate. Do not claim exhaustive recall when a trace is truncated. Return one JSON object only. "
+            "You may suggest an album, but you cannot confirm or execute a mutation."
+        )
+
     async def decide(self, *, user_message: str, tools: tuple[dict[str, object], ...], trace: tuple[dict[str, object], ...], budget: ConversationBudget) -> LLMDecision:
         payload = await self._complete(
-            system=(
-                "You are a bounded Curator planner. You may select only tools from the provided closed catalogue. "
-                "Never request a URL, HTTP method, header, database query, media file, mutation, confirmation, or tool not listed. "
-                "Use at most the supplied per-round count. When sufficient evidence exists or budget is exhausted, set finalize=true."
-            ),
+            system=self._decision_system_prompt(),
             user={"user_message": user_message, "tools": tools, "prior_tool_trace": trace, "budget": asdict(budget)},
             schema=self._DECISION_SCHEMA,
         )
@@ -303,12 +307,7 @@ class OpenAICompatibleLLMProvider:
 
     async def finalize(self, *, user_message: str, trace: tuple[dict[str, object], ...], budget: ConversationBudget) -> LLMFinalAnswer:
         payload = await self._complete(
-            system=(
-                "You are an evidence-grounded Curator responder. Use only the supplied typed traces. "
-                "Every fact, inference, recommendation and album suggestion must cite one or more trace_id values. "
-                "Keep facts, inferences and recommendations separate. Do not claim exhaustive recall when a trace is truncated. "
-                "You may suggest an album, but you cannot confirm or execute a mutation."
-            ),
+            system=self._final_system_prompt(),
             user={"user_message": user_message, "tool_trace": trace, "budget": asdict(budget)},
             schema=self._FINAL_SCHEMA,
         )
@@ -646,7 +645,10 @@ async def _read_limited(response: httpx.Response, max_bytes: int) -> bytes:
 
 
 def _parse_decision(payload: dict[str, object]) -> LLMDecision:
-    tool_calls = payload.get("tool_calls")
+    if set(payload) == {"tool", "input", "finalize"}:
+        tool_calls: object = [{"tool": payload["tool"], "input": payload["input"]}]
+    else:
+        tool_calls = payload.get("tool_calls")
     finalize = payload.get("finalize")
     if not isinstance(tool_calls, list) or not isinstance(finalize, bool):
         raise LLMProviderError("llm_malformed_decision")
@@ -657,7 +659,9 @@ def _parse_decision(payload: dict[str, object]) -> LLMDecision:
         name, input_value = item.get("tool"), item.get("input")
         if not isinstance(name, str) or not isinstance(input_value, dict):
             raise LLMProviderError("llm_malformed_decision")
-        calls.append(LLMToolCall(name, input_value))
+        if any(value is not None and not isinstance(value, str) for value in input_value.values()):
+            raise LLMProviderError("llm_malformed_decision")
+        calls.append(LLMToolCall(name, {key: value for key, value in input_value.items() if isinstance(value, str)}))
     return LLMDecision(tuple(calls), finalize)
 
 
@@ -819,14 +823,14 @@ def _serialize_tool_data(data: object | None, max_items: int) -> tuple[dict[str,
         return (
             {
                 "query_status": execution.status.value,
-                "result_count": execution.count,
-                "combination": execution.explanation.combination,
+                "result_count": len(execution.results),
+                "combination": execution.combination,
                 "reason": execution.reason,
             },
             len(asset_ids),
             asset_ids,
             (),
-            truncated or execution.status.value == "partial" or execution.count > len(asset_ids),
+            truncated or execution.status.value == "partial" or len(execution.results) > len(asset_ids),
         )
     return {}, 0, (), (), False
 

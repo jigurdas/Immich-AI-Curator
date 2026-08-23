@@ -326,3 +326,63 @@ async def test_oversized_tool_input_is_rejected_before_provider_transport() -> N
     assert result.tool_trace[0].status.value == "rejected"
     assert result.tool_trace[0].error_reason == "invalid_tool_input:name_bounds"
     assert not any(name == "search_people" for name, _ in provider.calls)
+
+
+def test_parse_decision_accepts_only_exact_single_tool_fallback_shape() -> None:
+    from immich_ai_curator.services.conversation import _parse_decision
+
+    decision = _parse_decision(
+        {
+            "tool": "search_person",
+            "input": {"name": "Andrii"},
+            "finalize": False,
+        }
+    )
+
+    assert decision == LLMDecision((LLMToolCall("search_person", {"name": "Andrii"}),), False)
+
+
+def test_parse_decision_rejects_single_tool_fallback_with_extra_fields() -> None:
+    from immich_ai_curator.services.conversation import LLMProviderError, _parse_decision
+
+    with pytest.raises(LLMProviderError, match="llm_malformed_decision"):
+        _parse_decision(
+            {
+                "tool": "search_person",
+                "input": {"name": "Andrii"},
+                "finalize": False,
+                "unexpected": True,
+            }
+        )
+
+
+def test_conversational_search_serialization_uses_photo_query_execution_contract() -> None:
+    from immich_ai_curator.services.conversation import _serialize_tool_data
+    from immich_ai_curator.services.curator_tools import ConversationalSearchOutput
+    from immich_ai_curator.services.photo_query import PhotoQueryExecution, PhotoQueryStatus, QueryAssetResult
+
+    data = ConversationalSearchOutput(
+        PhotoQueryExecution(
+            status=PhotoQueryStatus.COMPLETED,
+            query="Find Andrii near a car",
+            normalized_query="Find Andrii near a car",
+            parsed_query=None,
+            results=(QueryAssetResult("asset-1", ()), QueryAssetResult("asset-2", ())),
+            combination="server_side_person_constrained",
+            explanation="Bounded typed query completed.",
+            signals=(),
+        )
+    )
+
+    serialized, count, asset_ids, person_ids, truncated = _serialize_tool_data(data, max_items=1)
+
+    assert serialized == {
+        "query_status": "completed",
+        "result_count": 2,
+        "combination": "server_side_person_constrained",
+        "reason": None,
+    }
+    assert count == 1
+    assert asset_ids == ("asset-1",)
+    assert person_ids == ()
+    assert truncated is True
