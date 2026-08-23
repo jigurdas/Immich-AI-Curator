@@ -1,7 +1,7 @@
 import os
 import secrets
 from functools import lru_cache
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path
 from pydantic import BaseModel, ConfigDict, Field
@@ -101,6 +101,70 @@ class ActionResponse(BaseModel):
     provider: str
     provider_version: str
     result: AlbumMutationResultResponse | None
+
+
+class ConversationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: str = Field(min_length=1, max_length=1000)
+
+
+class ConversationClaimResponse(BaseModel):
+    text: str
+    evidence_refs: list[str]
+
+
+class ConversationTraceResponse(BaseModel):
+    trace_id: str
+    round: int
+    tool: str
+    status: Literal["available", "empty", "unavailable", "failed", "rejected", "budget_exhausted"]
+    source: str
+    source_version: str
+    result_count: int
+    truncated: bool
+    error_reason: str | None
+    result: dict[str, Any]
+    evidence: list[ActionEvidenceResponse]
+
+
+class ConversationBudgetResponse(BaseModel):
+    max_rounds: int
+    max_tool_calls: int
+    max_same_tool_calls: int
+    max_tool_calls_per_round: int
+    max_result_items: int
+    max_evidence_references: int
+    max_execution_seconds: float
+
+
+class ConversationTimingStageResponse(BaseModel):
+    stage: Literal["planner", "tool", "finalizer"]
+    duration_ms: int
+    remaining_budget_before_ms: int
+    round: int | None
+    tool: str | None
+    outcome: str
+
+
+class ConversationTimingResponse(BaseModel):
+    total_duration_ms: int
+    execution_budget_ms: int
+    finalizer_started: bool
+    stages: list[ConversationTimingStageResponse]
+
+
+class ConversationResponse(BaseModel):
+    status: Literal["completed", "partial", "unavailable", "failed"]
+    answer: str
+    facts: list[ConversationClaimResponse]
+    inferences: list[ConversationClaimResponse]
+    recommendation: ConversationClaimResponse | None
+    tool_trace: list[ConversationTraceResponse]
+    action: ActionResponse | None
+    reason: str | None
+    budget: ConversationBudgetResponse
+    timing: ConversationTimingResponse | None
 
 
 class ParsedPhotoQueryResponse(BaseModel):
@@ -204,6 +268,15 @@ async def analyze(
     if not result:
         raise HTTPException(status_code=500, detail="Analysis failed")
     return result
+
+
+@router.post("/conversations", response_model=ConversationResponse)
+async def converse(
+    request: ConversationRequest,
+    analysis_service: AnalysisService = Depends(get_analysis_service),
+    _: None = Depends(require_api_key),
+) -> dict[str, object]:
+    return await analysis_service.converse(request.message)
 
 
 @router.post("/query", response_model=PhotoQueryResponse)

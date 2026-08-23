@@ -81,7 +81,7 @@ The repository currently contains a tested alpha foundation:
 - **Curator Exact Evidence Provider**: page-by-page exact-content discovery that streams original media, computes SHA-256, isolates per-asset failures, checkpoints progress, resumes safely and groups equal hashes through a hash index;
 - a versioned, typed and read-only **Immich v3 Intelligence Adapter** for supported person, person-asset, Smart Search and context signals, with bounded response/timeout handling;
 - a protected deterministic **conversational photo-query backend** that parses a small documented query grammar, uses server-side person-constrained Smart Search where applicable, and returns explainable asset IDs without media download;
-- a typed, capability-gated **Curator Tool / Action foundation** for future reasoning: closed READ tool definitions, evidence-preserving non-mutating suggestions, and one durable confirmation-gated `create_album` action;
+- a typed, capability-gated **Curator Tool / Action foundation** with one bounded LLM conversational vertical slice: closed READ tool calls, evidence-preserving responses and optional durable `create_album` proposals;
 - a disabled-by-default demo reasoning path using mock observations only.
 
 The exact SHA-256 feature is retained as one evidence source, not as the product identity:
@@ -109,18 +109,18 @@ It does not claim general natural-language understanding. If a requested signal 
 
 The following are deliberately not implemented yet:
 
-- general natural-language intent understanding and LLM-backed query planning;
-- conversational web UI;
-- richer context aggregation and ranking beyond the first deterministic person/scene slice;
-- event/moment inference and LLM summaries;
+- conversational web UI or persistent chat memory;
+- richer context aggregation and ranking beyond bounded typed tools;
+- event/moment inference beyond an explicitly marked LLM inference with evidence references;
+- autonomous organisation, autonomous mutation confirmation or any generic action executor;
 - mutation adapters or executable workflows beyond one explicitly confirmed `create_album` action; rename, add/remove assets, delete, tag, metadata and automatic organisation remain unavailable;
 - custom perceptual hashing, custom embeddings, custom CLIP, custom face recognition and custom OCR.
 
 The local VLM, OCR, quality, smart-album and deletion plugins remain alpha scaffolding. They are not production capabilities and do not define the project roadmap.
 
-## First product vertical slice
+## Conversational product vertical slices
 
-The first backend **conversational photo search** vertical slice is implemented with a small deterministic grammar and a protected API:
+The deterministic backend **conversational photo search** vertical slice remains available with a small grammar and a protected API:
 
 ```text
 User: “Find Andrii in front of a red Subaru.”
@@ -132,11 +132,11 @@ Run bounded Immich Smart Search with both semantic query and person constraint
 Return server-ranked bounded results with strategy evidence and explanation
 ```
 
-The implementation deliberately establishes the query/signal boundary and deterministic explanation contract before any LLM or UI. General conversational language understanding remains planned.
+The first bounded LLM conversational vertical slice is also implemented at `POST /api/conversations`. A vendor/model-agnostic `LLMProvider` may autonomously choose multiple allowed read tools within fixed Curator budgets, receives only privacy-minimised typed summaries, and returns structured facts/inferences/recommendation with evidence references. It can prepare a typed album proposal, but only the existing separate action-confirmation API can execute the PR #8 create-album workflow. It has no direct Immich, HTTP, database, media or mutation-execution access. See [CONVERSATIONS.md](CONVERSATIONS.md).
 
 ## Safety boundary
 
-All existing Immich integrations are read-only except one separately reviewed workflow: a persisted, explicitly confirmed `create_album` action may call the versioned Immich v3 mutation adapter. Curator never modifies the Immich database directly, never automatically deletes media and exposes no generic HTTP/database operation. Proposal creation, inspection, confirmation and rejection require `X-API-Key`; a client cannot supply a `confirmed=true` create shortcut, arbitrary URL, method, headers or raw request body. One action ID has at most one Curator-side claimed attempt; because Immich does not document `POST /albums` idempotency, Curator never retries an ambiguous create after timeout/crash. See [CURATOR_TOOLS.md](CURATOR_TOOLS.md).
+All Immich intelligence calls are read-only except one separately reviewed workflow: a persisted, explicitly confirmed `create_album` action may call the versioned Immich v3 mutation adapter. The LLM layer cannot access that adapter, call confirmation or form arbitrary HTTP/database operations. Curator never modifies the Immich database directly and never automatically deletes media. Conversation, query and action endpoints require `X-API-Key`; conversation input does not accept a tool, provider, URL, method, headers, raw request body or confirmation flag. One action ID has at most one Curator-side claimed attempt; because Immich does not document `POST /albums` idempotency, Curator never retries an ambiguous create after timeout/crash. See [CONVERSATIONS.md](CONVERSATIONS.md) and [CURATOR_TOOLS.md](CURATOR_TOOLS.md).
 
 The `/health` endpoint is unauthenticated for container checks. Query, analysis, facts, recommendation, explanation, statistics and exact-discovery endpoints require `X-API-Key`; set `IMMICH_AI_CURATOR_API_KEY` before starting the service.
 
@@ -163,6 +163,7 @@ Configure `IMMICH_API_KEY` and `IMMICH_API_BASE_URL` before making authenticated
 |---|---|
 | `GET /health` | Unauthenticated container health check. |
 | `POST /api/query` | Deterministic first-slice query API for supported `find <person>`, `find <person> in front of <scene>`, and `search <scene>` patterns. It returns bounded, explainable Immich-backed asset IDs. |
+| `POST /api/conversations` | Bounded LLM conversational research through closed typed READ tools. Returns structured answer, fact/inference/recommendation separation, provenance trace and optional `awaiting_confirmation` album action; never executes a mutation. |
 | `POST /api/analyze` and `POST /api/analysis/{asset_id}` | Alpha analysis surface. |
 | `GET /api/facts/{asset_id}` | Returns facts from the disabled-by-default demo reasoning path when enabled. |
 | `GET /api/recommendations/{asset_id}` and `GET /api/explanation/{asset_id}` | Alpha/demo response surfaces; production recommendation defaults to `noop`. |

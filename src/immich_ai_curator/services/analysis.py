@@ -13,6 +13,12 @@ from immich_ai_curator.plugins.quality import QualityPlugin
 from immich_ai_curator.plugins.smart_album import SmartAlbumPlugin
 from immich_ai_curator.plugins.vlm import VLMPlugin
 from immich_ai_curator.services.asset_provider import AssetProvider
+from immich_ai_curator.services.conversation import (
+    BoundedConversationService,
+    LLMProvider,
+    OpenAICompatibleLLMProvider,
+    UnavailableLLMProvider,
+)
 from immich_ai_curator.services.curator_tools import CuratorToolService
 from immich_ai_curator.services.duplicate_discovery import DuplicateDiscoveryService
 from immich_ai_curator.services.durable_actions import DurableActionService
@@ -38,6 +44,7 @@ class AnalysisService:
         storage: StorageProvider | None = None,
         intelligence_provider: IntelligenceProvider | None = None,
         mutation_provider: AlbumMutationProvider | None = None,
+        llm_provider: LLMProvider | None = None,
     ) -> None:
         self.settings = settings or load_config()
         self.plugins = {
@@ -51,6 +58,7 @@ class AnalysisService:
         self.asset_provider = asset_provider
         self.intelligence_provider = intelligence_provider
         self.mutation_provider = mutation_provider
+        self.llm_provider = llm_provider
         self.storage = storage or SQLAlchemyStorageProvider()
         self._results_by_asset: dict[str, dict[str, Any]] = {}
 
@@ -85,6 +93,27 @@ class AnalysisService:
 
     def get_durable_action_service(self) -> DurableActionService:
         return DurableActionService(self.storage, self.get_album_mutation_provider())
+
+    def get_llm_provider(self) -> LLMProvider:
+        if self.llm_provider is not None:
+            return self.llm_provider
+        llm_config = getattr(self.settings, "llm", None)
+        if llm_config is None or not getattr(llm_config, "is_configured", False):
+            self.llm_provider = UnavailableLLMProvider()
+            return self.llm_provider
+        options = llm_config.model_dump_for_provider()
+        self.llm_provider = OpenAICompatibleLLMProvider(**options)
+        return self.llm_provider
+
+    def get_bounded_conversation_service(self) -> BoundedConversationService:
+        return BoundedConversationService(
+            self.get_curator_tool_service(),
+            self.get_llm_provider(),
+            durable_actions=self.get_durable_action_service(),
+        )
+
+    async def converse(self, message: str) -> dict[str, Any]:
+        return (await self.get_bounded_conversation_service().converse(message)).to_dict()
 
     async def discover_duplicates(
         self,
