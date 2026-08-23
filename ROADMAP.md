@@ -36,7 +36,7 @@ The current bounded work is a versioned, typed, read-only adapter for existing I
 
 This is foundation work, not a completed conversational experience.
 
-## Next — conversational photo search vertical slice
+## Conversational photo search vertical slice — implemented
 
 **Goal:** answer one constrained natural-language media question through existing Immich signals and an explainable result.
 
@@ -52,9 +52,9 @@ Bounded candidate aggregation
 Result explanation: which Immich signals selected each candidate
 ```
 
-The slice should first define a deterministic query-plan/evidence contract. An LLM, UI and broad autonomous planner remain out of scope until the signal and explanation boundary is proven.
+The deterministic query-plan/evidence contract is retained. A bounded, vendor-neutral LLM planner now performs a fixed number of closed READ tool calls and returns structured evidence references; it cannot access Immich directly or execute/confirm a mutation. UI, persistent memory and a broad autonomous planner remain out of scope. See [CONVERSATIONS.md](CONVERSATIONS.md).
 
-## Then — moments and event context
+## Next — moments and event context
 
 **Goal:** identify reviewable event candidates from existing structured signals.
 
@@ -72,7 +72,7 @@ possible moment / event context
 
 A label such as “Kyiv Trip 2023” must be presented as a Curator **inference**, not as an Immich fact. The user should be able to see the underlying time/location/person/album evidence.
 
-## Then — evidence-grounded summaries
+## Then — richer evidence-grounded summaries
 
 **Goal:** answer questions such as “What was interesting about this trip?” by passing a minimal structured context/evidence bundle to an optional LLM.
 

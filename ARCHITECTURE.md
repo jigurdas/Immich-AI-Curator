@@ -8,11 +8,11 @@ Immich AI Curator is a planned **conversational intelligence layer over an Immic
 User
   ↓ natural-language request
 Curator
-  ├─ intent understanding and query plan        (planned)
+  ├─ bounded LLM intent/query plan (implemented vertical slice)
   ├─ typed Curator Tool / Action layer
   ├─ supported-signal provider calls
-  ├─ context aggregation and bounded inference  (planned)
-  └─ explanation and reviewed recommendations   (planned)
+  ├─ bounded evidence-grounded inference (implemented vertical slice)
+  └─ explanation and reviewed recommendations
   ↓
 Immich signals
   ├─ people / faces / Smart Search / duplicate groups
@@ -102,9 +102,9 @@ This distinction is essential:
 
 ## Typed Curator Tool / Action boundary
 
-The repository includes a small typed Tool / Action foundation for a **future** reasoning layer. It does not include an LLM, a UI, a public generic tool endpoint or an autonomous agent. The closed tool registry is capability-gated by the versioned adapter and delegates only through `PhotoQueryService` or `IntelligenceProvider`; a reasoning caller cannot provide a URL, HTTP method, raw request body, database query or credential.
+The repository includes a typed Tool / Action boundary and the first **bounded LLM conversational** vertical slice. It has no UI, public generic tool endpoint or unrestricted agent. A vendor-neutral `LLMProvider` may request only currently exposed READ tools through a closed Curator dispatcher; it cannot provide a URL, HTTP method, raw request body, database query, credential, provider class or mutation tool.
 
-READ tools may eventually be requested automatically by a conversational layer, but all output remains typed and provenance-bearing. SUGGEST creates a non-authoritative proposal with structured evidence, explanation and uncertainty. ACTION persists a proposal and requires explicit human confirmation. MUTATION is executed only by a versioned adapter after the durable confirmation boundary; a future LLM can neither construct nor execute an arbitrary Immich request.
+The runner, rather than the model, validates every call and controls four reasoning rounds, eight tool calls, repeated-call prevention, result/evidence caps and whole-request deadline. Output remains typed and provenance-bearing. SUGGEST creates a non-authoritative proposal with structured evidence, explanation and uncertainty. ACTION persists a proposal and requires explicit human confirmation. MUTATION is executed only by a versioned adapter after the durable confirmation boundary; the LLM cannot construct, confirm or execute any Immich mutation. See [CONVERSATIONS.md](CONVERSATIONS.md).
 
 The first and only implemented mutation workflow is durable `create_album`. A protected typed API persists a `proposed → awaiting_confirmation → confirmed → executing → succeeded|failed` action record; `awaiting_confirmation → rejected` is also allowed. Only a storage-backed conditional `confirmed → executing` claim may reach `ImmichV3MutationAdapter.create_album()`. The adapter accepts only the verified create-album fields and declares `album.create` only because it implements that method. Every other mutation remains unavailable.
 
@@ -127,4 +127,4 @@ The repository contains a plugin-oriented `analyze_asset` path and a disabled de
 3. **Summaries:** structured context/evidence → optional LLM summary, only after the evidence boundary is implemented.
 4. **Curated organisation:** suggestions for tags, titles, descriptions or grouping → user review → explicit approved mutation workflow.
 
-The project now has the typed safety foundation and one narrow confirmed create-album action, but does not implement a query planner, LLM, web UI, moment inference, summary engine, autonomous organisation, background action runner, generic mutation adapter or any other mutation workflow.
+The project now has one bounded conversational query planner/answer path over typed Immich tools and one narrow confirmed create-album action. It does not implement a web UI, persistent conversation memory, moment engine, raw-media summary engine, autonomous organisation, background action runner, generic mutation adapter or any other mutation workflow.

@@ -1005,3 +1005,88 @@ async def test_mutation_adapter_maps_malformed_response_and_timeout_without_retr
     assert timed_out.succeeded is False
     assert timed_out.error_reason == "timeout"
     assert len([request for request in intelligence_server.requests if request[:2] == ("POST", "/api/albums")]) == 2
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_bounded_llm_research_uses_closed_tools_over_real_tcp_and_persists_proposal_without_mutation(
+    intelligence_server: IntelligenceFixtureServer,
+) -> None:
+    from dataclasses import dataclass
+
+    from immich_ai_curator.services.conversation import (
+        BoundedConversationService,
+        LLMAlbumSuggestion,
+        LLMClaim,
+        LLMDecision,
+        LLMFinalAnswer,
+        LLMToolCall,
+    )
+    from immich_ai_curator.services.curator_tools import CuratorToolService
+    from immich_ai_curator.services.durable_actions import DurableActionService
+    from immich_ai_curator.services.mutations import MutationCapabilities, MutationCapability
+    from immich_ai_curator.services.storage import InMemoryStorageProvider
+
+    @dataclass
+    class FixtureLLM:
+        decisions: list[LLMDecision]
+
+        async def decide(self, **kwargs) -> LLMDecision:
+            return self.decisions.pop(0)
+
+        async def finalize(self, **kwargs) -> LLMFinalAnswer:
+            return LLMFinalAnswer(
+                "I found bounded matching assets and prepared a proposal.",
+                (LLMClaim("Immich returned bounded person-constrained matches.", ("trace-2",)),),
+                (),
+                None,
+                LLMAlbumSuggestion(
+                    "Subaru review",
+                    ("asset-b", "asset-c", "asset-c"),
+                    ("trace-2",),
+                    "The bounded Smart Search response supplied these assets.",
+                    "This is not a full-library recall claim.",
+                ),
+            )
+
+    @dataclass
+    class NoCallMutationProvider:
+        calls: list[object]
+
+        async def get_mutation_capabilities(self) -> MutationCapabilities:
+            return MutationCapabilities("immich", "3.x", frozenset({MutationCapability.ALBUM_CREATE}))
+
+        async def create_album(self, request):
+            self.calls.append(request)
+            raise AssertionError("conversation proposal must not execute a mutation")
+
+    mutation = NoCallMutationProvider([])
+    service = BoundedConversationService(
+        CuratorToolService(make_provider(intelligence_server)),
+        FixtureLLM(
+            [
+                LLMDecision((LLMToolCall("search_person", {"name": "Andrii"}),), False),
+                LLMDecision(
+                    (LLMToolCall("search_smart_for_person", {"query": "red Subaru", "person_id": "person-1"}),),
+                    True,
+                ),
+            ]
+        ),
+        durable_actions=DurableActionService(InMemoryStorageProvider(), mutation),
+    )
+
+    result = await service.converse("Find Andrii near a red Subaru and suggest an album")
+
+    assert result.status.value == "completed"
+    assert result.action is not None
+    assert result.action.status.value == "awaiting_confirmation"
+    assert result.action.parameters.asset_ids == ("asset-b", "asset-c")
+    assert mutation.calls == []
+    assert [request[:2] for request in intelligence_server.requests] == [
+        ("GET", "/api/search/person"),
+        ("POST", "/api/search/smart"),
+    ]
+    assert intelligence_server.post_payloads == [
+        ("/api/search/smart", {"query": "red Subaru", "personIds": ["person-1"], "page": 1, "size": 20})
+    ]
+    assert not any("original" in path or "thumbnail" in path or path == "/api/albums" for _, path, _ in intelligence_server.requests)
