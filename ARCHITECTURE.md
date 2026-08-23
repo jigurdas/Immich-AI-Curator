@@ -104,15 +104,17 @@ This distinction is essential:
 
 The repository includes a small typed Tool / Action foundation for a **future** reasoning layer. It does not include an LLM, a UI, a public generic tool endpoint or an autonomous agent. The closed tool registry is capability-gated by the versioned adapter and delegates only through `PhotoQueryService` or `IntelligenceProvider`; a reasoning caller cannot provide a URL, HTTP method, raw request body, database query or credential.
 
-Read tools may eventually be requested automatically by a conversational layer, but all output remains typed and provenance-bearing. Suggestion construction is non-mutating and requires structured evidence, an explanation and uncertainty. Mutation actions are represented only as typed proposals with an action ID, parameters, affected-count summary, evidence, explanation and `confirmation_required=true`.
+READ tools may eventually be requested automatically by a conversational layer, but all output remains typed and provenance-bearing. SUGGEST creates a non-authoritative proposal with structured evidence, explanation and uncertainty. ACTION persists a proposal and requires explicit human confirmation. MUTATION is executed only by a versioned adapter after the durable confirmation boundary; a future LLM can neither construct nor execute an arbitrary Immich request.
 
-The current mutation executor is deliberately disabled. It rejects unconfirmed actions before any executor invocation, and a confirmed action still returns `not_implemented` without network access. Although supported upstream album mutation contracts may be audited for future work, the current Immich adapter exposes no mutation operation. See [CURATOR_TOOLS.md](CURATOR_TOOLS.md) for the exact registry and policy.
+The first and only implemented mutation workflow is durable `create_album`. A protected typed API persists a `proposed → awaiting_confirmation → confirmed → executing → succeeded|failed` action record; `awaiting_confirmation → rejected` is also allowed. Only a storage-backed conditional `confirmed → executing` claim may reach `ImmichV3MutationAdapter.create_album()`. The adapter accepts only the verified create-album fields and declares `album.create` only because it implements that method. Every other mutation remains unavailable.
+
+This provides Curator-side at-most-one locally claimed attempt per action ID, including concurrent confirmation calls against the same SQLite action store. Immich does not document an idempotency mechanism for `POST /albums`, so the system does not claim exactly-once upstream creation in the crash window after request send but before durable result persistence. It leaves that action `executing` and never automatically retries it. See [CURATOR_TOOLS.md](CURATOR_TOOLS.md) for lifecycle, confirmation, failure and capability policy.
 
 ## Data minimisation and safety
 
 Curator normalizes only the fields required for an explanation. It does not put original paths, filenames, raw GPS, face coordinates or OCR text into generic logs. It uses scoped API credentials and preserves no partially parsed oversize response as an authoritative success.
 
-All provider calls in the current Immich intelligence boundary are read-only. `POST /search/*` is allowed only for read-only search. Delete, resolve, dismiss, trash, stack, album, favorite, archive, metadata and ML-job mutations are outside the current boundary.
+All provider calls in the current Immich intelligence boundary are read-only. `POST /search/*` is allowed only for read-only search. The separate mutation boundary permits only `POST /albums` for a previously persisted, explicitly confirmed `create_album` action. Delete, resolve, dismiss, trash, stack, add/remove asset, rename, favorite, archive, tag, metadata and ML-job mutations remain outside the current boundary.
 
 ## Existing alpha paths
 
@@ -125,4 +127,4 @@ The repository contains a plugin-oriented `analyze_asset` path and a disabled de
 3. **Summaries:** structured context/evidence → optional LLM summary, only after the evidence boundary is implemented.
 4. **Curated organisation:** suggestions for tags, titles, descriptions or grouping → user review → explicit approved mutation workflow.
 
-The project now has the typed safety foundation for future tool use, but does not implement a query planner, LLM, web UI, moment inference, summary engine, mutation adapter or mutation workflow.
+The project now has the typed safety foundation and one narrow confirmed create-album action, but does not implement a query planner, LLM, web UI, moment inference, summary engine, autonomous organisation, background action runner, generic mutation adapter or any other mutation workflow.

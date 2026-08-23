@@ -81,7 +81,7 @@ The repository currently contains a tested alpha foundation:
 - **Curator Exact Evidence Provider**: page-by-page exact-content discovery that streams original media, computes SHA-256, isolates per-asset failures, checkpoints progress, resumes safely and groups equal hashes through a hash index;
 - a versioned, typed and read-only **Immich v3 Intelligence Adapter** for supported person, person-asset, Smart Search and context signals, with bounded response/timeout handling;
 - a protected deterministic **conversational photo-query backend** that parses a small documented query grammar, uses server-side person-constrained Smart Search where applicable, and returns explainable asset IDs without media download;
-- a typed, capability-gated **Curator Tool / Action foundation** for future reasoning: closed READ tool definitions, evidence-preserving non-mutating suggestions and confirmation-gated but disabled mutation proposals;
+- a typed, capability-gated **Curator Tool / Action foundation** for future reasoning: closed READ tool definitions, evidence-preserving non-mutating suggestions, and one durable confirmation-gated `create_album` action;
 - a disabled-by-default demo reasoning path using mock observations only.
 
 The exact SHA-256 feature is retained as one evidence source, not as the product identity:
@@ -113,7 +113,7 @@ The following are deliberately not implemented yet:
 - conversational web UI;
 - richer context aggregation and ranking beyond the first deterministic person/scene slice;
 - event/moment inference and LLM summaries;
-- mutation adapters or executable workflows for tags, titles, descriptions or organisation; typed action proposals remain disabled even after confirmation;
+- mutation adapters or executable workflows beyond one explicitly confirmed `create_album` action; rename, add/remove assets, delete, tag, metadata and automatic organisation remain unavailable;
 - custom perceptual hashing, custom embeddings, custom CLIP, custom face recognition and custom OCR.
 
 The local VLM, OCR, quality, smart-album and deletion plugins remain alpha scaffolding. They are not production capabilities and do not define the project roadmap.
@@ -136,7 +136,7 @@ The implementation deliberately establishes the query/signal boundary and determ
 
 ## Safety boundary
 
-All existing Immich integrations are designed to be read-only unless a separate, explicitly approved workflow says otherwise. Curator does not modify the Immich database directly and does not automatically delete media. The typed Tool / Action foundation exposes no generic HTTP/database operation and no executable mutation tool: unconfirmed proposals are rejected before an executor call, while confirmed proposals return `not_implemented` until a separately reviewed mutation adapter exists. See [CURATOR_TOOLS.md](CURATOR_TOOLS.md).
+All existing Immich integrations are read-only except one separately reviewed workflow: a persisted, explicitly confirmed `create_album` action may call the versioned Immich v3 mutation adapter. Curator never modifies the Immich database directly, never automatically deletes media and exposes no generic HTTP/database operation. Proposal creation, inspection, confirmation and rejection require `X-API-Key`; a client cannot supply a `confirmed=true` create shortcut, arbitrary URL, method, headers or raw request body. One action ID has at most one Curator-side claimed attempt; because Immich does not document `POST /albums` idempotency, Curator never retries an ambiguous create after timeout/crash. See [CURATOR_TOOLS.md](CURATOR_TOOLS.md).
 
 The `/health` endpoint is unauthenticated for container checks. Query, analysis, facts, recommendation, explanation, statistics and exact-discovery endpoints require `X-API-Key`; set `IMMICH_AI_CURATOR_API_KEY` before starting the service.
 

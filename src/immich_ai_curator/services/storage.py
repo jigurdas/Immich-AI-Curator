@@ -52,6 +52,23 @@ class StorageProvider:
     def get_discovery_checkpoints(self, run_id: str) -> dict[str, dict[str, Any]]:
         raise NotImplementedError
 
+    def create_action_record(self, action_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def get_action_record(self, action_id: str) -> dict[str, Any] | None:
+        raise NotImplementedError
+
+    def transition_action_record(
+        self,
+        action_id: str,
+        *,
+        expected_statuses: tuple[str, ...],
+        new_status: str,
+        updates: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Atomically transition one record only from an expected persisted state."""
+        raise NotImplementedError
+
 
 class InMemoryStorageProvider(StorageProvider):
     def __init__(self) -> None:
@@ -63,6 +80,7 @@ class InMemoryStorageProvider(StorageProvider):
         self._explanation_chains: dict[str, list[dict[str, Any]]] = {}
         self._content_hashes: dict[str, str] = {}
         self._discovery_checkpoints: dict[tuple[str, str], dict[str, Any]] = {}
+        self._action_records: dict[str, dict[str, Any]] = {}
 
     def _append(self, store: dict[str, list[dict[str, Any]]], asset_id: str, payload: dict[str, Any]) -> None:
         store.setdefault(asset_id, []).append(payload)
@@ -118,5 +136,32 @@ class InMemoryStorageProvider(StorageProvider):
             for (checkpoint_run_id, asset_id), checkpoint in self._discovery_checkpoints.items()
             if checkpoint_run_id == run_id
         }
+
+    def create_action_record(self, action_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if action_id in self._action_records:
+            raise ValueError("action_id already exists")
+        record = dict(payload)
+        record["action_id"] = action_id
+        self._action_records[action_id] = record
+        return dict(record)
+
+    def get_action_record(self, action_id: str) -> dict[str, Any] | None:
+        record = self._action_records.get(action_id)
+        return dict(record) if record is not None else None
+
+    def transition_action_record(
+        self,
+        action_id: str,
+        *,
+        expected_statuses: tuple[str, ...],
+        new_status: str,
+        updates: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        record = self._action_records.get(action_id)
+        if record is None or record.get("status") not in expected_statuses:
+            return None
+        updated = {**record, **updates, "status": new_status}
+        self._action_records[action_id] = updated
+        return dict(updated)
 
 

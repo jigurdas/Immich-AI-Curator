@@ -4,10 +4,12 @@ from functools import lru_cache
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from immich_ai_curator.services.analysis import AnalysisService
 from immich_ai_curator.services.asset_provider import AssetProvider
+from immich_ai_curator.services.curator_tools import CreateAlbumActionParameters, SuggestionEvidence
+from immich_ai_curator.services.durable_actions import DurableActionRecord
 from immich_ai_curator.services.immich_asset_service import ImmichAssetProvider
 
 router = APIRouter(prefix="/api", tags=["core"])
@@ -28,6 +30,77 @@ class DuplicateDiscoveryRequest(BaseModel):
 class PhotoQueryRequest(BaseModel):
     query: str = Field(min_length=1, max_length=500)
     limit: int = Field(default=50, ge=1, le=100)
+
+
+class ActionEvidenceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str = Field(min_length=1, max_length=100)
+    source: str = Field(min_length=1, max_length=100)
+    source_version: str = Field(min_length=1, max_length=100)
+    reference: str = Field(min_length=1, max_length=255)
+    summary: str = Field(min_length=1, max_length=500)
+
+
+class CreateAlbumActionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    album_name: str = Field(min_length=1, max_length=255)
+    asset_ids: list[str] = Field(min_length=1, max_length=100)
+    description: str | None = Field(default=None, max_length=1000)
+    evidence: list[ActionEvidenceRequest] = Field(min_length=1, max_length=20)
+    explanation: str = Field(min_length=1, max_length=1000)
+
+
+class CreateAlbumActionParametersResponse(BaseModel):
+    album_name: str
+    asset_ids: list[str]
+    description: str | None
+
+
+class ActionEvidenceResponse(BaseModel):
+    kind: str
+    source: str
+    source_version: str
+    reference: str
+    summary: str
+
+
+class AlbumMutationResultResponse(BaseModel):
+    album_id: str
+    album_name: str
+    asset_count: int
+    created_at: str | None
+
+
+class ActionResponse(BaseModel):
+    action_id: str
+    action_type: Literal["create_album"]
+    status: Literal[
+        "proposed",
+        "awaiting_confirmation",
+        "confirmed",
+        "executing",
+        "succeeded",
+        "failed",
+        "rejected",
+        "expired",
+    ]
+    created_at: str
+    updated_at: str
+    expires_at: str | None
+    requested_by: str | None
+    parameters: CreateAlbumActionParametersResponse
+    affected_asset_count: int
+    evidence: list[ActionEvidenceResponse]
+    explanation: str
+    confirmation_required: bool
+    confirmed_at: str | None
+    executed_at: str | None
+    failure_reason: str | None
+    provider: str
+    provider_version: str
+    result: AlbumMutationResultResponse | None
 
 
 class ParsedPhotoQueryResponse(BaseModel):
@@ -88,6 +161,7 @@ class PhotoQueryResponse(BaseModel):
 
 
 AssetId = Annotated[str, Path(min_length=1, max_length=255)]
+ActionId = Annotated[str, Path(min_length=1, max_length=255)]
 
 
 def require_api_key(x_api_key: str | None = Header(default=None)) -> None:
@@ -139,6 +213,75 @@ async def query_photos(
     _: None = Depends(require_api_key),
 ) -> dict[str, object]:
     return await analysis_service.query_photos(request.query, limit=request.limit)
+
+
+def _action_response(action: DurableActionRecord) -> dict[str, object]:
+    return action.to_dict()
+
+
+@router.post("/actions/albums", response_model=ActionResponse, status_code=201)
+async def create_album_action_proposal(
+    request: CreateAlbumActionRequest,
+    analysis_service: AnalysisService = Depends(get_analysis_service),
+    _: None = Depends(require_api_key),
+) -> dict[str, object]:
+    parameters = CreateAlbumActionParameters(
+        album_name=request.album_name,
+        asset_ids=tuple(request.asset_ids),
+        description=request.description,
+    )
+    evidence = tuple(
+        SuggestionEvidence(
+            kind=item.kind,
+            source=item.source,
+            source_version=item.source_version,
+            reference=item.reference,
+            summary=item.summary,
+        )
+        for item in request.evidence
+    )
+    action = await analysis_service.get_durable_action_service().create_album_proposal(
+        parameters,
+        evidence=evidence,
+        explanation=request.explanation,
+    )
+    return _action_response(action)
+
+
+@router.get("/actions/{action_id}", response_model=ActionResponse)
+def get_action(
+    action_id: ActionId,
+    analysis_service: AnalysisService = Depends(get_analysis_service),
+    _: None = Depends(require_api_key),
+) -> dict[str, object]:
+    action = analysis_service.get_durable_action_service().get_action(action_id)
+    if action is None:
+        raise HTTPException(status_code=404, detail="Action not found")
+    return _action_response(action)
+
+
+@router.post("/actions/{action_id}/confirm", response_model=ActionResponse)
+async def confirm_action(
+    action_id: ActionId,
+    analysis_service: AnalysisService = Depends(get_analysis_service),
+    _: None = Depends(require_api_key),
+) -> dict[str, object]:
+    action = await analysis_service.get_durable_action_service().confirm_action(action_id)
+    if action is None:
+        raise HTTPException(status_code=404, detail="Action not found")
+    return _action_response(action)
+
+
+@router.post("/actions/{action_id}/reject", response_model=ActionResponse)
+def reject_action(
+    action_id: ActionId,
+    analysis_service: AnalysisService = Depends(get_analysis_service),
+    _: None = Depends(require_api_key),
+) -> dict[str, object]:
+    action = analysis_service.get_durable_action_service().reject_action(action_id)
+    if action is None:
+        raise HTTPException(status_code=404, detail="Action not found")
+    return _action_response(action)
 
 
 @router.post("/duplicates/discover")
