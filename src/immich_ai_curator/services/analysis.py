@@ -12,6 +12,7 @@ from immich_ai_curator.plugins.quality import QualityPlugin
 from immich_ai_curator.plugins.smart_album import SmartAlbumPlugin
 from immich_ai_curator.plugins.vlm import VLMPlugin
 from immich_ai_curator.services.asset_provider import AssetProvider
+from immich_ai_curator.services.curator_tools import CuratorToolService
 from immich_ai_curator.services.duplicate_discovery import DuplicateDiscoveryService
 from immich_ai_curator.services.immich_intelligence_provider import ImmichIntelligenceProvider
 from immich_ai_curator.services.intelligence import IntelligenceProvider
@@ -61,6 +62,10 @@ class AnalysisService:
     async def query_photos(self, query: str, limit: int = 50) -> dict[str, Any]:
         execution = await PhotoQueryService(self.get_immich_intelligence_provider()).execute(query, limit=limit)
         return execution.to_dict()
+
+    def get_curator_tool_service(self) -> CuratorToolService:
+        """Return the closed typed tool boundary; no public arbitrary-tool endpoint exists yet."""
+        return CuratorToolService(self.get_immich_intelligence_provider())
 
     async def discover_duplicates(
         self,

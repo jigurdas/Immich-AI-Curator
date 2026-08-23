@@ -11,6 +11,7 @@ from immich_ai_curator.services.intelligence import (
     ImmichPersonMatch,
     ImmichSmartSearchPage,
     ImmichStackContext,
+    IntelligenceCapabilities,
     IntelligenceProvider,
     IntelligenceSignal,
 )
@@ -30,6 +31,9 @@ class ImmichIntelligenceProvider(IntelligenceProvider):
                 max_response_bytes=getattr(immich, "intelligence_max_response_bytes", 1_000_000),
             )
         self.adapter = adapter
+
+    async def get_capabilities(self) -> IntelligenceCapabilities:
+        return await self.adapter.get_capabilities()
 
     async def get_duplicate_groups(self) -> IntelligenceSignal[tuple[ImmichDuplicateGroup, ...]]:
         return await self.adapter.get_duplicate_groups()

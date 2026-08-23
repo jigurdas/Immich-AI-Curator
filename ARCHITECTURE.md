@@ -9,6 +9,7 @@ User
   ↓ natural-language request
 Curator
   ├─ intent understanding and query plan        (planned)
+  ├─ typed Curator Tool / Action layer
   ├─ supported-signal provider calls
   ├─ context aggregation and bounded inference  (planned)
   └─ explanation and reviewed recommendations   (planned)
@@ -99,6 +100,14 @@ This distinction is essential:
 | `unavailable` | Immich cannot provide this capability or resource in the requested context. | `embedding_unavailable`; missing asset. |
 | `failed` | Transport, authorization, rate limit, server or schema condition prevented trustworthy use. | Timeout, 429, malformed response, oversized response. |
 
+## Typed Curator Tool / Action boundary
+
+The repository includes a small typed Tool / Action foundation for a **future** reasoning layer. It does not include an LLM, a UI, a public generic tool endpoint or an autonomous agent. The closed tool registry is capability-gated by the versioned adapter and delegates only through `PhotoQueryService` or `IntelligenceProvider`; a reasoning caller cannot provide a URL, HTTP method, raw request body, database query or credential.
+
+Read tools may eventually be requested automatically by a conversational layer, but all output remains typed and provenance-bearing. Suggestion construction is non-mutating and requires structured evidence, an explanation and uncertainty. Mutation actions are represented only as typed proposals with an action ID, parameters, affected-count summary, evidence, explanation and `confirmation_required=true`.
+
+The current mutation executor is deliberately disabled. It rejects unconfirmed actions before any executor invocation, and a confirmed action still returns `not_implemented` without network access. Although supported upstream album mutation contracts may be audited for future work, the current Immich adapter exposes no mutation operation. See [CURATOR_TOOLS.md](CURATOR_TOOLS.md) for the exact registry and policy.
+
 ## Data minimisation and safety
 
 Curator normalizes only the fields required for an explanation. It does not put original paths, filenames, raw GPS, face coordinates or OCR text into generic logs. It uses scoped API credentials and preserves no partially parsed oversize response as an authoritative success.
@@ -116,4 +125,4 @@ The repository contains a plugin-oriented `analyze_asset` path and a disabled de
 3. **Summaries:** structured context/evidence → optional LLM summary, only after the evidence boundary is implemented.
 4. **Curated organisation:** suggestions for tags, titles, descriptions or grouping → user review → explicit approved mutation workflow.
 
-The project does not yet implement a query planner, LLM, web UI, moment inference, summary engine or mutation workflow.
+The project now has the typed safety foundation for future tool use, but does not implement a query planner, LLM, web UI, moment inference, summary engine, mutation adapter or mutation workflow.

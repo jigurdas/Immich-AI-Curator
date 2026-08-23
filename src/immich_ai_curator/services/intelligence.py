@@ -14,6 +14,31 @@ class SignalStatus(StrEnum):
     FAILED = "failed"
 
 
+class IntelligenceCapability(StrEnum):
+    """Closed set of read operations implemented by a versioned intelligence adapter."""
+
+    CONVERSATIONAL_QUERY = "conversational_query"
+    PERSON_SEARCH = "person_search"
+    PERSON_CONSTRAINED_SMART_SEARCH = "person_constrained_smart_search"
+    ALBUM_LIST = "album_list"
+    PEOPLE_LIST = "people_list"
+    ASSET_CONTEXT = "asset_context"
+    STACK_LIST = "stack_list"
+    DUPLICATE_GROUP_LIST = "duplicate_group_list"
+
+
+@dataclass(frozen=True, slots=True)
+class IntelligenceCapabilities:
+    """Declared typed read capabilities of one versioned provider boundary."""
+
+    source: str
+    source_version: str
+    supported: frozenset[IntelligenceCapability]
+
+    def supports(self, capability: IntelligenceCapability) -> bool:
+        return capability in self.supported
+
+
 @dataclass(frozen=True, slots=True)
 class IntelligenceSignal[T]:
     """Typed, provenance-preserving result for one Immich read operation.
@@ -144,6 +169,11 @@ class ImmichPersonAssetSearchPage:
 
 class IntelligenceProvider(ABC):
     """Read-only, media-free abstraction over versioned Immich intelligence APIs."""
+
+    @abstractmethod
+    async def get_capabilities(self) -> IntelligenceCapabilities:
+        """Return only operations that this provider boundary intentionally implements."""
+        raise NotImplementedError
 
     @abstractmethod
     async def get_duplicate_groups(self) -> IntelligenceSignal[tuple[ImmichDuplicateGroup, ...]]:
